@@ -1,0 +1,25 @@
+# TunerDeck behind Caddy with automatic HTTPS.
+# Point tv.example.com's DNS at this host, edit Caddyfile, then: docker compose up -d
+services:
+  tunerdeck:
+    image: ghcr.io/mzac/tunerdeck:latest
+    restart: unless-stopped
+    environment:
+      HDHOMERUN_HOST: 192.168.1.100
+      COOKIE_SECURE: "true"
+    volumes:
+      - tunerdeck-data:/data
+    tmpfs:
+      - /tmp/tunerdeck-hls:size=512m,uid=1000,gid=1000
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  tunerdeck-data:
+  caddy-data:

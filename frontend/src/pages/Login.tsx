@@ -1,0 +1,85 @@
+import { FormEvent, useEffect, useState } from 'react'
+import { Navigate, useNavigate } from 'react-router-dom'
+import { KeyRound, Moon, Sun } from 'lucide-react'
+import { api } from '../api'
+import { useAuth } from '../store/auth'
+import { useTheme } from '../store/theme'
+import { Logo } from '../components/Logo'
+
+export function LoginPage() {
+  const { user, login } = useAuth()
+  const { theme, toggle } = useTheme()
+  const navigate = useNavigate()
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [defaults, setDefaults] = useState<{ username: string; password: string } | null>(null)
+
+  // Fresh install: show the default login right here instead of making people
+  // look it up. Disappears once the admin sets their own password.
+  useEffect(() => {
+    api.setupHint().then((r) => setDefaults(r.default_login)).catch(() => {})
+  }, [])
+
+  if (user) return <Navigate to="/" replace />
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setError('')
+    setBusy(true)
+    try {
+      await login(username.trim(), password)
+      navigate('/')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign in failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="min-h-[100dvh] flex items-center justify-center px-4 pt-safe pb-safe">
+      <button onClick={toggle} className="fixed top-4 right-4 icon-btn" aria-label="Toggle theme">
+        {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      </button>
+      <div className="w-full max-w-sm">
+        <div className="flex justify-center mb-8"><Logo large /></div>
+        <form className="card p-6 space-y-4" onSubmit={submit}>
+          <h1 className="font-semibold">Sign in</h1>
+          {defaults && (
+            <div className="rounded-md border border-accent/40 bg-accent/10 p-3 text-sm space-y-2">
+              <div className="flex items-center gap-2 font-medium">
+                <KeyRound className="w-4 h-4 text-accent" /> First time here? Use the default login:
+              </div>
+              <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+                <span className="text-muted">Username</span>
+                <code className="font-mono font-semibold" data-testid="default-username">{defaults.username}</code>
+                <span className="text-muted">Password</span>
+                <code className="font-mono font-semibold" data-testid="default-password">{defaults.password}</code>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost w-full py-1.5"
+                onClick={() => { setUsername(defaults.username); setPassword(defaults.password) }}
+              >
+                Fill in for me
+              </button>
+              <div className="text-xs text-muted">You'll choose your own password right after signing in.</div>
+            </div>
+          )}
+          <div>
+            <label className="label" htmlFor="username">Username</label>
+            <input id="username" className="input" autoComplete="username" autoCapitalize="none" autoCorrect="off" autoFocus value={username} onChange={(e) => setUsername(e.target.value)} required />
+          </div>
+          <div>
+            <label className="label" htmlFor="password">Password</label>
+            <input id="password" type="password" className="input" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          </div>
+          {error && <div className="text-sm text-danger bg-danger/10 border border-danger/30 rounded-md px-3 py-2">{error}</div>}
+          <button className="btn-primary w-full py-2.5" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        </form>
+      </div>
+    </div>
+  )
+}

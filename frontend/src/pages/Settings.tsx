@@ -1,0 +1,342 @@
+import { FormEvent, useEffect, useState } from 'react'
+import { Check, KeyRound, Loader2, LogOut, Radar, RefreshCw, Scan, Square, Trash2, UserPlus } from 'lucide-react'
+import { api, ManagedUser, Quality, Role, Settings, StreamInfo, Tuner } from '../api'
+import { useAuth } from '../store/auth'
+import { useTv } from '../store/tv'
+import { useWatch } from '../store/watch'
+import { ChangePasswordModal } from '../components/ChangePasswordModal'
+
+const QUALITY_LABEL: Record<Quality, string> = { low: 'Low · 360p', medium: 'Medium · 540p', high: 'High · 720p' }
+
+export function SettingsPage() {
+  const user = useAuth((s) => s.user)
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="max-w-3xl mx-auto p-3 sm:p-6 space-y-6 pb-10">
+        <AccountSection />
+        <PlaybackSection />
+        {user?.is_admin && (
+          <>
+            <DeviceSection />
+            <StreamsSection />
+            <UsersSection />
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Section({ title, children, action }: { title: string; children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <section>
+      <div className="flex items-center justify-between">
+        <h2 className="section-title">{title}</h2>
+        {action}
+      </div>
+      <div className="card p-4 space-y-4">{children}</div>
+    </section>
+  )
+}
+
+function AccountSection() {
+  const { user, logout } = useAuth()
+  const [pw, setPw] = useState(false)
+  return (
+    <Section title="Account">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="font-medium">{user?.username}</div>
+          <div className="text-xs text-muted capitalize">{user?.role}</div>
+        </div>
+        <button className="btn-ghost" onClick={() => setPw(true)}><KeyRound className="w-4 h-4" /> Password</button>
+        <button className="btn-ghost" onClick={logout}><LogOut className="w-4 h-4" /> Sign out</button>
+      </div>
+      {pw && <ChangePasswordModal onClose={() => setPw(false)} />}
+    </Section>
+  )
+}
+
+function PlaybackSection() {
+  const { quality, setQuality } = useWatch()
+  return (
+    <Section title="Playback on this device">
+      <div>
+        <label className="label" htmlFor="q">Stream quality</label>
+        <select id="q" className="input" value={quality ?? ''} onChange={(e) => setQuality((e.target.value || null) as Quality | null)}>
+          <option value="">Server default</option>
+          {(Object.keys(QUALITY_LABEL) as Quality[]).map((q) => <option key={q} value={q}>{QUALITY_LABEL[q]}</option>)}
+        </select>
+        <p className="text-xs text-muted mt-1">Lower quality uses less data on mobile and less CPU on the server. Applies to newly started streams.</p>
+      </div>
+    </Section>
+  )
+}
+
+function DeviceSection() {
+  const { device, load } = useTv()
+  const [s, setS] = useState<Settings | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState('')
+  const [found, setFound] = useState<{ DeviceID: string; LocalIP: string }[] | null>(null)
+  const [finding, setFinding] = useState(false)
+  const [tuners, setTuners] = useState<Tuner[]>([])
+  const [scanMsg, setScanMsg] = useState('')
+
+  useEffect(() => { api.settings().then(setS).catch(() => {}) }, [])
+  useEffect(() => {
+    if (!device?.online) return
+    const poll = () => api.tuners().then((r) => setTuners(r.tuners)).catch(() => {})
+    poll()
+    const id = window.setInterval(poll, 5000)
+    return () => window.clearInterval(id)
+  }, [device?.online])
+
+  if (!s) return <Section title="HDHomeRun"><Loader2 className="w-5 h-5 animate-spin text-muted" /></Section>
+  const locked = (k: string) => s.locked.includes(k)
+
+  async function save(e: FormEvent) {
+    e.preventDefault()
+    if (!s) return
+    setSaving(true); setError(''); setSaved(false)
+    try {
+      setS(await api.saveSettings(s))
+      setSaved(true)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Save failed')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function find() {
+    setFinding(true)
+    try { setFound((await api.discoverDevices()).devices) } catch { setFound([]) } finally { setFinding(false) }
+  }
+
+  return (
+    <Section
+      title="HDHomeRun"
+      action={
+        device?.configured && (
+          <span className={`text-xs ${device.online ? 'text-success' : 'text-danger'}`}>{device.online ? '● Online' : '● Offline'}</span>
+        )
+      }
+    >
+      <form className="space-y-4" onSubmit={save}>
+        <div className="grid grid-cols-1 sm:grid-cols-[1fr_120px] gap-3">
+          <div>
+            <label className="label" htmlFor="host">IP address or hostname</label>
+            <input id="host" className="input" placeholder="192.168.1.100" value={s.hdhomerun_host} disabled={locked('hdhomerun_host')}
+              onChange={(e) => setS({ ...s, hdhomerun_host: e.target.value })} autoCapitalize="none" autoCorrect="off" />
+          </div>
+          <div>
+            <label className="label" htmlFor="port">HTTP port</label>
+            <input id="port" type="number" className="input" value={s.hdhomerun_port} disabled={locked('hdhomerun_port')}
+              onChange={(e) => setS({ ...s, hdhomerun_port: Number(e.target.value) })} />
+          </div>
+        </div>
+        {!locked('hdhomerun_host') && (
+          <div className="text-sm">
+            <button type="button" className="btn-ghost" onClick={find} disabled={finding}>
+              {finding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Radar className="w-4 h-4" />} Find my HDHomeRun
+            </button>
+            {found && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {found.length === 0 && <span className="text-muted text-xs">None found — enter the IP from your router's device list.</span>}
+                {found.map((d) => (
+                  <button type="button" key={d.DeviceID} className="btn-ghost text-xs" onClick={() => setS({ ...s, hdhomerun_host: d.LocalIP, hdhomerun_port: 80 })}>
+                    {d.DeviceID} · {d.LocalIP}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="label" htmlFor="max">Max simultaneous streams</label>
+            <select id="max" className="input" value={s.max_streams} disabled={locked('max_streams')} onChange={(e) => setS({ ...s, max_streams: Number(e.target.value) })}>
+              {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            <p className="text-xs text-muted mt-1">Shared by all users. Also capped by the tuner count.</p>
+          </div>
+          <div>
+            <label className="label" htmlFor="dq">Default quality</label>
+            <select id="dq" className="input" value={s.default_quality} disabled={locked('default_quality')} onChange={(e) => setS({ ...s, default_quality: e.target.value as Quality })}>
+              {(Object.keys(QUALITY_LABEL) as Quality[]).map((q) => <option key={q} value={q}>{QUALITY_LABEL[q]}</option>)}
+            </select>
+          </div>
+        </div>
+        {s.locked.length > 0 && <p className="text-xs text-muted">Greyed-out fields are set by environment variables.</p>}
+        {error && <div className="text-sm text-danger">{error}</div>}
+        <div className="flex items-center gap-3">
+          <button className="btn-primary" disabled={saving}>{saving ? <Loader2 className="w-4 h-4 animate-spin" /> : saved ? <Check className="w-4 h-4" /> : null} Save</button>
+          {device?.online && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={async () => {
+                setScanMsg('')
+                try { await api.scan(); setScanMsg('Channel scan started — this takes a few minutes.') } catch (e) { setScanMsg(e instanceof Error ? e.message : 'Scan failed') }
+              }}
+            >
+              <Scan className="w-4 h-4" /> Scan channels
+            </button>
+          )}
+        </div>
+        {scanMsg && <div className="text-xs text-muted">{scanMsg}</div>}
+      </form>
+
+      {device?.online && (
+        <div className="border-t border-surface-4 pt-4 space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+            <Info label="Name" value={device.FriendlyName} />
+            <Info label="Model" value={device.ModelNumber} />
+            <Info label="Firmware" value={device.FirmwareVersion} />
+            <Info label="Tuners" value={device.TunerCount?.toString()} />
+          </div>
+          {tuners.length > 0 && (
+            <div className="space-y-1.5">
+              {tuners.map((t) => (
+                <div key={t.number} className="flex items-center gap-3 text-sm">
+                  <span className="w-16 text-muted">Tuner {t.number}</span>
+                  {t.VctNumber ? (
+                    <>
+                      <span className="flex-1 truncate">{t.VctNumber} {t.VctName}</span>
+                      <Bar label="Signal" v={t.SignalStrengthPercent} />
+                      <Bar label="Quality" v={t.SignalQualityPercent} />
+                    </>
+                  ) : (
+                    <span className="text-muted italic">idle</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Section>
+  )
+}
+
+function Info({ label, value }: { label: string; value?: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-xs text-muted">{label}</div>
+      <div className="truncate">{value || '—'}</div>
+    </div>
+  )
+}
+
+function Bar({ label, v = 0 }: { label: string; v?: number }) {
+  const color = v >= 80 ? 'bg-success' : v >= 50 ? 'bg-warning' : 'bg-danger'
+  return (
+    <div className="hidden sm:flex items-center gap-1.5 w-28" title={`${label} ${v}%`}>
+      <span className="text-[10px] text-muted w-10">{label}</span>
+      <div className="flex-1 h-1.5 bg-surface-4 rounded-full overflow-hidden"><div className={`h-full ${color}`} style={{ width: `${v}%` }} /></div>
+    </div>
+  )
+}
+
+function StreamsSection() {
+  const [streams, setStreams] = useState<StreamInfo[]>([])
+  const refreshCounter = useTv((s) => s.refreshStreams)
+  const refresh = () => api.streams().then((r) => setStreams(r.streams)).catch(() => {})
+  useEffect(() => {
+    refresh()
+    const id = window.setInterval(refresh, 5000)
+    return () => window.clearInterval(id)
+  }, [])
+  return (
+    <Section title="Active streams" action={<button className="icon-btn" onClick={refresh} aria-label="Refresh"><RefreshCw className="w-4 h-4" /></button>}>
+      {streams.length === 0 ? (
+        <div className="text-sm text-muted">Nobody is watching right now.</div>
+      ) : (
+        <ul className="divide-y divide-surface-4 -my-2">
+          {streams.map((s) => (
+            <li key={s.id} className="flex items-center gap-3 py-2 text-sm">
+              <span className={`w-2 h-2 rounded-full ${s.error ? 'bg-danger' : 'bg-success'}`} />
+              <div className="flex-1 min-w-0">
+                <div className="truncate"><span className="font-mono text-muted">{s.channel}</span> {s.channel_name}</div>
+                <div className="text-xs text-muted">{s.username} · {s.quality} · since {new Date(s.started_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>
+              </div>
+              <button className="btn-danger px-2 py-1 text-xs" onClick={async () => { await api.stopStream(s.id).catch(() => {}); refresh(); refreshCounter() }}>
+                <Square className="w-3 h-3" /> Stop
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  )
+}
+
+function UsersSection() {
+  const me = useAuth((s) => s.user)
+  const [users, setUsers] = useState<ManagedUser[]>([])
+  const [error, setError] = useState('')
+  const [name, setName] = useState('')
+  const [pass, setPass] = useState('')
+  const [role, setRole] = useState<Role>('viewer')
+
+  const refresh = () => api.users().then((r) => setUsers(r.users)).catch(() => {})
+  useEffect(() => { refresh() }, [])
+
+  async function run(fn: () => Promise<unknown>) {
+    setError('')
+    try { await fn(); await refresh() } catch (e) { setError(e instanceof Error ? e.message : 'Failed') }
+  }
+
+  return (
+    <Section title="Users">
+      <ul className="divide-y divide-surface-4 -my-2">
+        {users.map((u) => (
+          <li key={u.id} className="flex flex-wrap items-center gap-2 py-2.5 text-sm">
+            <div className="flex-1 min-w-[8rem]">
+              <span className={u.is_active ? '' : 'line-through text-muted'}>{u.username}</span>
+              {u.id === me?.id && <span className="text-xs text-muted"> (you)</span>}
+            </div>
+            <select className="input w-auto py-1" value={u.role} onChange={(e) => run(() => api.updateUser(u.id, { role: e.target.value as Role }))}>
+              <option value="viewer">Viewer</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button className="btn-ghost px-2 py-1 text-xs" onClick={() => run(() => api.updateUser(u.id, { is_active: !u.is_active }))}>
+              {u.is_active ? 'Disable' : 'Enable'}
+            </button>
+            <button
+              className="btn-ghost px-2 py-1 text-xs"
+              onClick={() => {
+                const pw = window.prompt(`New password for ${u.username} (min 6 characters):`)
+                if (pw) run(() => api.updateUser(u.id, { password: pw }))
+              }}
+            >
+              Reset password
+            </button>
+            {u.id !== me?.id && (
+              <button className="icon-btn text-danger" aria-label="Delete user" onClick={() => window.confirm(`Delete ${u.username}?`) && run(() => api.deleteUser(u.id))}>
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form
+        className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto_auto] gap-2 border-t border-surface-4 pt-4"
+        onSubmit={(e) => { e.preventDefault(); run(async () => { await api.createUser(name.trim(), pass, role); setName(''); setPass('') }) }}
+      >
+        <input className="input" placeholder="Username" value={name} onChange={(e) => setName(e.target.value)} autoCapitalize="none" required />
+        <input className="input" type="password" placeholder="Password (6+)" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" required />
+        <select className="input sm:w-auto" value={role} onChange={(e) => setRole(e.target.value as Role)}>
+          <option value="viewer">Viewer</option>
+          <option value="admin">Admin</option>
+        </select>
+        <button className="btn-primary"><UserPlus className="w-4 h-4" /> Add</button>
+      </form>
+      {error && <div className="text-sm text-danger">{error}</div>}
+      <p className="text-xs text-muted">Viewers can watch and use the guide. Admins can also change device settings, stop streams and manage users.</p>
+    </Section>
+  )
+}

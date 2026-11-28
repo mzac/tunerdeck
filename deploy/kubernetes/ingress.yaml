@@ -1,0 +1,23 @@
+# Example ingress (ingress-nginx + cert-manager). HLS is plain HTTP, so no
+# WebSocket or special streaming annotations are needed — only turn off
+# response buffering so segments arrive promptly.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tunerdeck
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [tv.example.com]
+      secretName: tunerdeck-tls
+  rules:
+    - host: tv.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: tunerdeck, port: { name: http } }

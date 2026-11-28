@@ -1,0 +1,22 @@
+# Add to a stack that already runs Traefik with a "websecure" entrypoint
+# and a "letsencrypt" certificate resolver.
+services:
+  tunerdeck:
+    image: ghcr.io/mzac/tunerdeck:latest
+    restart: unless-stopped
+    environment:
+      HDHOMERUN_HOST: 192.168.1.100
+      COOKIE_SECURE: "true"
+    volumes:
+      - tunerdeck-data:/data
+    tmpfs:
+      - /tmp/tunerdeck-hls:size=512m,uid=1000,gid=1000
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.tunerdeck.rule: Host(`tv.example.com`)
+      traefik.http.routers.tunerdeck.entrypoints: websecure
+      traefik.http.routers.tunerdeck.tls.certresolver: letsencrypt
+      traefik.http.services.tunerdeck.loadbalancer.server.port: "8000"
+
+volumes:
+  tunerdeck-data:

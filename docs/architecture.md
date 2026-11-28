@@ -1,0 +1,201 @@
+# Architecture
+
+TunerDeck is one container: a FastAPI backend that serves a React single-page
+app, talks to the HDHomeRun over HTTP, and runs one ffmpeg process per live
+stream.
+
+## Components
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    UI[React SPA<br/>Watch · Guide · Settings]
+    P[Player tiles ×4<br/>hls.js or native HLS]
+  end
+
+  subgraph Container["TunerDeck container"]
+    API[FastAPI<br/>auth · tv · streams · users · settings]
+    SM[StreamManager<br/>limit · idle reaper]
+    FF1[ffmpeg]
+    FF2[ffmpeg]
+    HLS[(HLS segments<br/>tmpfs)]
+    DB[(SQLite /data<br/>users · settings)]
+  end
+
+  HDHR[HDHomeRun<br/>:80 API · :5004 streams]
+  SD[SiliconDust cloud<br/>guide · discovery]
+
+  UI -- JSON + cookie --> API
+  P -- m3u8 / .ts --> API
+  API --> DB
+  API --> SM
+  SM --> FF1 & FF2
+  FF1 & FF2 -- MPEG-TS --> HDHR
+  FF1 & FF2 --> HLS
+  API -- reads --> HLS
+  API -- discover/lineup/status --> HDHR
+  API -- guide (DeviceAuth) --> SD
+```
+
+| Layer | Tech | Where |
+|---|---|---|
+| Frontend | React 19, TypeScript 7, Vite 8, Tailwind 4, Zustand 5, hls.js (light), lucide-react | `frontend/src` |
+| API | Python 3.15, FastAPI, Pydantic v2, async throughout | `backend/api` |
+| Device client | httpx with small in-memory TTL caches | `backend/hdhomerun/client.py` |
+| Streaming | ffmpeg subprocesses, HLS output | `backend/hdhomerun/streams.py` |
+| Storage | SQLite via SQLAlchemy async + aiosqlite | `backend/models.py` |
+| Auth | bcrypt + JWT in an httpOnly cookie | `backend/auth.py` |
+| Admin CLI | Typer | `backend/cli.py` |
+
+The stack, the theme tokens and the auth pattern are carried over from
+[UHLD](https://github.com/mzac/uhld) so the two projects feel the same.
+
+## Starting a stream
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant B as Browser (Player tile)
+  participant A as TunerDeck API
+  participant M as StreamManager
+  participant F as ffmpeg
+  participant H as HDHomeRun
+
+  B->>A: POST /api/streams {channel: "5.1"}
+  A->>H: lineup.json (cached 60 s)
+  A->>M: start(channel URL, quality, limit)
+  alt limit reached
+    M-->>A: StreamLimitError
+    A-->>B: 429 "Stream limit reached"
+  end
+  M->>F: spawn
+  F->>H: GET /auto/v5.1
+  H-->>F: MPEG-TS (MPEG-2 1080i + AC-3)
+  A-->>B: 201 {id, playlist}
+  B->>A: GET /api/streams/{id}/index.m3u8
+  Note over A: waits until ffmpeg writes<br/>the first playlist (~2–3 s)
+  F-->>F: writes seg_00000.ts, index.m3u8
+  A-->>B: playlist
+  loop every 2 s
+    B->>A: GET index.m3u8, seg_N.ts
+    Note over M: each request "touches" the session
+  end
+  B->>A: DELETE /api/streams/{id} (tile closed)<br/>or sendBeacon …/stop (tab closed)
+  A->>M: stop → SIGTERM ffmpeg, delete segments
+```
+
+If neither stop request arrives (phone locked, network lost), the **idle
+reaper** stops any session that hasn't been requested for
+`STREAM_IDLE_TIMEOUT` seconds (default 30), so tuners never stay locked.
+
+### The ffmpeg pipeline
+
+```
+-i http://hdhomerun:5004/auto/v5.1
+-vf yadif(deint=interlaced) → scale(down to 360/540/720, keep aspect) → fps=30
+-c:v libx264 -profile main -preset veryfast -tune zerolatency, CBR-ish, GOP = 2 s
+-c:a aac 128k stereo 48 kHz
+-f hls -hls_time 2 -hls_list_size 6 delete_segments+temp_file
+```
+
+- **Deinterlace only interlaced frames**: most ATSC/cable HD is 1080i.
+- **Downscale only**: SD channels are never upscaled.
+- **2-second keyframe interval = segment length**: every segment starts with a keyframe, so a player can join at any segment.
+- **6-segment sliding window, deleted as it goes**: each stream uses a few MB of RAM in the tmpfs.
+
+Latency is about 4–6 s behind the antenna: a 2 s segment, plus the player
+holding 2 segments.
+
+## Why HLS instead of WebSockets + MSE
+
+UHLD's HDHomeRun plugin sent fragmented MP4 over a WebSocket into Media Source
+Extensions. That gives lower latency, but **iPhone Safari has no MSE**, so it
+can't play at all, and every reverse proxy and ingress needs WebSocket
+configuration. TunerDeck's goal is "works in every browser, simply", so it uses
+HLS:
+
+| | WebSocket + MSE (UHLD) | HLS (TunerDeck) |
+|---|---|---|
+| iPhone | ❌ | ✅ native |
+| Android / desktop | ✅ | ✅ hls.js |
+| Proxy / ingress config | WebSocket upgrade needed | plain HTTP |
+| Recover from network blips | custom code | built into players |
+| Latency | ~1–2 s | ~4–6 s |
+| AirPlay / iOS fullscreen | ❌ | ✅ |
+
+Tiles are **independent streams** (one ffmpeg each), not one server-side
+composited mosaic as in UHLD. Each tile can be resized, fullscreened, swapped,
+closed or given audio on its own, and with nothing composited, each stream can
+use full quality.
+
+## Stream limit
+
+```
+effective limit = min(MAX_STREAMS setting (1–4), device TunerCount)
+```
+
+The limit is global across all users, because tuners are a shared physical
+resource. Failed sessions (for example ffmpeg exited with "503 all tuners busy"
+because a TV elsewhere grabbed a tuner) don't count. When the device itself
+refuses, the user sees *"All tuners are busy"* instead of a generic error.
+
+## Authentication and authorization
+
+- Passwords: bcrypt. Sessions: HS256 JWT in an `httpOnly`, `SameSite=Lax` cookie (`td_session`), `Secure` when `COOKIE_SECURE=true`.
+- Video requests (playlists and segments) use the same cookie. Because they're same-origin, hls.js (with `withCredentials`) and iOS native playback both send it.
+- A stream is visible only to the user who started it (admins can see and stop all of them).
+- Roles: `admin` (settings, users, scan, stop any stream) and `viewer` (watch, guide, favorites, own password).
+- First run creates `admin/admin` with **must-change-password**, or uses `ADMIN_PASSWORD`. While the default password is unchanged, the public `GET /api/auth/setup` returns it so the login page can show it. It only ever reveals the documented default, never `ADMIN_PASSWORD`, and stops as soon as the password changes.
+- Login throttling: 10 failures per IP per minute → HTTP 429.
+- The device's `DeviceAuth` token (a credential for the SiliconDust cloud) never leaves the server. The API whitelists which device and channel fields it returns.
+- The client never sends a stream URL. It sends a channel number, which the server resolves against the device's own lineup, so TunerDeck can't be used to proxy or transcode arbitrary URLs.
+- Segment file names are validated against `seg_<digits>.ts` / `index.m3u8`, so there's no path traversal.
+
+## Configuration precedence
+
+```
+environment variable  >  value saved from the Settings page (SQLite)  >  default
+```
+
+Fields pinned by an environment variable are shown read-only in the UI.
+
+## Data
+
+| What | Where | Persistent? |
+|---|---|---|
+| Users, roles, favorites, settings | `/data/tunerdeck.db` | yes, mount a volume |
+| Session signing key (if `JWT_SECRET` unset) | `/data/.jwt_secret` | yes |
+| Live video segments | `/tmp/tunerdeck-hls` | no, tmpfs recommended |
+| Guide | memory, 15 min cache | no |
+
+## Frontend structure
+
+```
+frontend/src
+├── api.ts                 typed fetch client
+├── store/
+│   ├── auth.ts            current user
+│   ├── tv.ts              device, channels, guide, stream counter
+│   ├── watch.ts           tiles, which tile has audio, quality (persisted)
+│   └── theme.ts
+├── components/
+│   ├── Player.tsx         one tile: start session → hls.js/native → stop
+│   ├── ChannelList.tsx    search, favorites, now-playing, tune / +
+│   ├── Layout.tsx         top nav (desktop), tab bar (phone)
+│   └── …
+└── pages/ Login · Watch · Guide · Settings
+```
+
+Mobile details that matter:
+- `playsinline` and muted autoplay, with a single "Tap to unmute". Mute changes run in a layout effect so they happen inside the user's tap (iOS pauses videos unmuted outside a gesture).
+- On iOS/iPadOS the player uses **native** HLS (AirPlay, battery, iOS fullscreen); everywhere else it uses hls.js.
+- Leaving the Watch page stops its players (freeing tuners). The tiles are remembered and resume when you come back.
+- `100dvh`, safe-area insets, 16 px inputs (no iOS zoom), a bottom tab bar, and a bottom-sheet channel picker.
+- A web app manifest, so it can be added to the home screen as an app.
+
+## Non-goals (for now)
+
+- Recording / DVR: the HDHomeRun DVR or Channels/Plex already do it well.
+- Hardware transcoding (VAAPI/QSV/NVENC). See the roadmap in the README issues.
+- Multiple HDHomeRun devices.
+- Horizontal scaling: sessions live in one process, so run 1 replica.

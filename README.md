@@ -1,0 +1,201 @@
+<p align="center">
+  <img src="frontend/public/icon.svg" width="80" alt="">
+</p>
+
+<h1 align="center">TunerDeck</h1>
+
+<p align="center">
+  <b>Watch live TV from your HDHomeRun in any browser, on any device.</b><br>
+  Sign in, pick a channel, watch. Up to four channels at once, with a full program guide.
+</p>
+
+<p align="center">
+  <a href="https://github.com/mzac/tunerdeck/actions/workflows/ci.yml"><img src="https://github.com/mzac/tunerdeck/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/mzac/tunerdeck/pkgs/container/tunerdeck"><img src="https://img.shields.io/badge/ghcr.io-mzac%2Ftunerdeck-blue?logo=docker" alt="Container image"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <img src="docs/images/watch-quad.png" alt="Four live channels at once with the channel list" width="900">
+</p>
+
+---
+
+## Features
+
+- **Live TV in the browser.** Chrome, Edge, Firefox, Opera and Safari on desktop, plus **iPhone, iPad and Android**. Nothing to install, no plugins.
+- **Up to 4 streams at once** in an automatic grid. Tap a tile to hear it.
+- **Program guide.** What's on now and next, with a scrollable grid you can tap to watch.
+- **Accounts.** Every viewer signs in. *Admins* manage the tuner and users; *viewers* just watch.
+- **Favorites, search, dark/light theme**, and "Add to Home Screen" on phones.
+- **Shares the tuners fairly.** A global stream limit (≤ tuner count), and streams nobody is watching stop automatically.
+- **One small container** for Docker or Kubernetes. Runs as non-root, stores its data in SQLite, and needs no external database.
+
+<table>
+  <tr>
+    <td><img src="docs/images/mobile-watch.png" alt="Two channels on a phone" width="240"></td>
+    <td><img src="docs/images/mobile-channels.png" alt="Channel picker on a phone" width="240"></td>
+    <td><img src="docs/images/mobile-guide.png" alt="Program guide on a phone" width="240"></td>
+  </tr>
+</table>
+
+## Quick start
+
+You need Docker and an HDHomeRun on your network.
+
+```bash
+docker run -d --name tunerdeck --restart unless-stopped \
+  -p 8080:8000 \
+  -e HDHOMERUN_HOST=192.168.1.100 \
+  -v tunerdeck-data:/data \
+  ghcr.io/mzac/tunerdeck:latest
+```
+
+Open **http://&lt;your-server&gt;:8080**. On a fresh install the login page shows the
+default login (**admin / admin**) with a *Fill in for me* button. Sign in, choose
+your own password, and you're watching. The hint disappears once the password is changed.
+
+<p align="center"><img src="docs/images/login.png" alt="First-run login page showing the default credentials" width="560"></p>
+
+> Don't know your HDHomeRun's IP? Leave out `HDHOMERUN_HOST`, sign in, go to
+> **Settings → Find my HDHomeRun**.
+
+<details>
+<summary><b>Docker Compose</b></summary>
+
+```bash
+curl -O https://raw.githubusercontent.com/mzac/tunerdeck/main/docker-compose.yml
+curl -o .env https://raw.githubusercontent.com/mzac/tunerdeck/main/.env.example
+nano .env            # set HDHOMERUN_HOST
+docker compose up -d
+```
+</details>
+
+<details>
+<summary><b>Kubernetes</b></summary>
+
+```bash
+git clone https://github.com/mzac/tunerdeck && cd tunerdeck
+nano deploy/kubernetes/configmap.yaml      # set HDHOMERUN_HOST
+kubectl apply -k deploy/kubernetes
+kubectl -n tunerdeck port-forward svc/tunerdeck 8080:80
+```
+See [docs/deployment.md](docs/deployment.md#kubernetes) for ingress and TLS.
+</details>
+
+<details>
+<summary><b>No HDHomeRun? Try the demo</b></summary>
+
+The repo includes a fake HDHomeRun with 8 test-pattern channels, 4 tuners and a generated guide:
+
+```bash
+git clone https://github.com/mzac/tunerdeck && cd tunerdeck
+docker compose -f docker-compose.demo.yml up --build
+```
+Open http://localhost:8080 (admin / admin).
+</details>
+
+## Using it
+
+| To… | Do this |
+|---|---|
+| Watch a channel | Tap it in the channel list (desktop: right side; phone: **Channels** button) |
+| Change channel | Tap another channel. It replaces the highlighted tile |
+| Watch several at once | Tap **+** next to a channel (up to 4) |
+| Choose which one you hear | Tap that tile. The highlighted tile has the sound |
+| Fullscreen | Double-click / the ⛶ button |
+| See what's on later | **Guide** tab. Tap a show for details or to watch |
+| Save data on mobile | **Settings → Playback → Low · 360p** |
+
+Browsers block autoplay with sound, so streams start muted. Tap **Tap to unmute** once.
+
+## Configuration
+
+Everything is optional. Settings marked ⚙️ can also be changed from the admin **Settings** page. An environment variable, when set, wins and locks that field in the UI.
+
+| Variable | Default | Description |
+|---|---|---|
+| `HDHOMERUN_HOST` ⚙️ | — | IP or hostname of your HDHomeRun |
+| `HDHOMERUN_PORT` ⚙️ | `80` | Its HTTP port |
+| `MAX_STREAMS` ⚙️ | `4` | Simultaneous streams for everyone combined (1–4; also capped by tuner count) |
+| `DEFAULT_QUALITY` ⚙️ | `medium` | `low` 360p · `medium` 540p · `high` 720p |
+| `ADMIN_USERNAME` | `admin` | Name of the first admin account |
+| `ADMIN_PASSWORD` | — | Its password. If unset, it's `admin`, shown on the login page until changed, and must be changed at first login |
+| `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS |
+| `SESSION_HOURS` | `168` | How long a sign-in lasts |
+| `STREAM_IDLE_TIMEOUT` | `30` | Seconds before an unwatched stream is stopped |
+| `FFMPEG_PRESET` | `veryfast` | x264 preset. `ultrafast` uses less CPU, `faster` looks better |
+| `JWT_SECRET` | auto | Session signing key. Generated and saved in `/data` if unset |
+| `LOG_LEVEL` | `INFO` | `DEBUG` shows ffmpeg output |
+
+Full reference: [docs/configuration.md](docs/configuration.md).
+
+## Browser support
+
+| Browser | Playback | Notes |
+|---|---|---|
+| Chrome / Edge / Opera / Brave (desktop & Android) | ✅ hls.js | |
+| Firefox (desktop & Android) | ✅ hls.js | |
+| Safari (macOS) | ✅ hls.js | |
+| Safari / Chrome / Firefox on **iPhone & iPad** | ✅ native HLS | All iOS browsers use Safari's engine. Fullscreen uses the iOS player |
+| Samsung Internet | ✅ hls.js | |
+
+TunerDeck converts the broadcast (MPEG-2 or H.264, usually 1080i, with AC-3 audio) to **H.264 + AAC over HLS**. That is the only live format that plays everywhere, including iPhone, which can't use the WebSocket/MSE approach other web players rely on.
+
+## How it works
+
+```
+ Browser ──HTTPS──▶ TunerDeck (FastAPI) ──HTTP──▶ HDHomeRun
+   ▲  hls.js / native HLS      │  ffmpeg per stream:
+   └──── index.m3u8 + .ts ◀────┘  deinterlace → scale → H.264/AAC → 2 s HLS segments
+```
+
+Each tile you open starts one ffmpeg process that pulls the channel from the HDHomeRun and writes HLS segments to RAM. Closing the tile, the tab, or just walking away (30 s with no requests) stops it and frees the tuner.
+
+Read more in [docs/architecture.md](docs/architecture.md).
+
+## Hardware sizing
+
+Transcoding is the only real work: one ffmpeg per open tile. Measured on an
+**Intel N100** (4 cores) at the default *medium* quality:
+
+| Streams | CPU (of 400%) | RAM |
+|---|---|---|
+| 1 | ~40% | ~150 MB |
+| 2 | ~82% | ~210 MB |
+| 4 | ~145% | ~320 MB |
+
+These numbers come from the bundled test channels (720p). Real 1080i broadcasts cost more
+to decode and deinterlace, so budget roughly **0.5–0.8 core per stream** at medium,
+less at `low` or with `FFMPEG_PRESET=ultrafast`. Bandwidth to each viewer is about
+1 / 2 / 3.7 Mbit/s for low / medium / high.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| "HDHomeRun unreachable" | Can the server reach it? `curl http://<ip>/discover.json` from the Docker host. In Kubernetes, the pod network must route to your LAN |
+| "All tuners are busy" | Something else (another app, a TV) is using the tuners, or the stream limit is reached. Admins can stop streams in **Settings → Active streams** |
+| "This channel is copy-protected" | DRM channels (some cable) can't be streamed by any third-party app |
+| Video stutters | Lower the quality, or set `FFMPEG_PRESET=ultrafast`. Check the CPU with `docker stats` |
+| No guide | The guide comes from SiliconDust's cloud and needs internet access plus a device with current firmware |
+| Signed out after restart | Make sure `/data` is a persistent volume |
+| Forgot admin password | `docker exec tunerdeck python -m backend.cli reset-password admin NEWPASS` |
+
+## Documentation
+
+- [Architecture](docs/architecture.md): components, streaming pipeline, design decisions
+- [Deployment](docs/deployment.md): Docker, Compose, Kubernetes, reverse proxies, HTTPS
+- [Configuration](docs/configuration.md): every setting
+- [API](docs/api.md): REST endpoints
+- [Development](docs/development.md): run locally, tests, fake tuner, screenshots
+- [Examples](examples/): Caddy, nginx, Traefik, `docker run`
+
+## Credits
+
+TunerDeck grew out of the HDHomeRun plugin in [UHLD](https://github.com/mzac/uhld) and shares its stack and look.
+HDHomeRun is a trademark of SiliconDust USA Inc. This project is not affiliated with or endorsed by SiliconDust.
+
+## License
+
+[MIT](LICENSE)

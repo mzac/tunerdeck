@@ -1,0 +1,145 @@
+@import 'tailwindcss';
+
+/* ── Theme ────────────────────────────────────────────────────────────────────
+   Same palette as UHLD. Tailwind colors point at runtime variables, so the
+   dark/light switch (`.light` on <html>) needs no component changes, and
+   `@theme inline` makes opacity modifiers like `bg-accent/10` work. */
+
+@theme inline {
+  --color-surface: var(--td-surface);
+  --color-surface-1: var(--td-surface-1);
+  --color-surface-2: var(--td-surface-2);
+  --color-surface-3: var(--td-surface-3);
+  --color-surface-4: var(--td-surface-4);
+  --color-accent: var(--td-accent);
+  --color-accent-dim: var(--td-accent-dim);
+  --color-success: var(--td-success);
+  --color-warning: var(--td-warning);
+  --color-danger: var(--td-danger);
+  --color-muted: var(--td-muted);
+  --color-gray-100: var(--td-gray-100);
+  --color-gray-200: var(--td-gray-200);
+  --color-gray-300: var(--td-gray-300);
+  --color-gray-400: var(--td-gray-400);
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  --td-surface: #0f1117;
+  --td-surface-1: #161b22;
+  --td-surface-2: #1c2128;
+  --td-surface-3: #21262d;
+  --td-surface-4: #30363d;
+  --td-accent: #58a6ff;
+  --td-accent-dim: #1f6feb;
+  --td-success: #3fb950;
+  --td-warning: #d29922;
+  --td-danger: #f85149;
+  --td-muted: #8b949e;
+  --td-gray-100: #f0f6fc;
+  --td-gray-200: #c9d1d9;
+  --td-gray-300: #b1bac4;
+  --td-gray-400: #8b949e;
+  color-scheme: dark;
+}
+
+html.light {
+  --td-surface: #f6f8fa;
+  --td-surface-1: #ffffff;
+  --td-surface-2: #ffffff;
+  --td-surface-3: #eef1f4;
+  --td-surface-4: #d0d7de;
+  --td-accent: #0969da;
+  --td-accent-dim: #0550ae;
+  --td-success: #1a7f37;
+  --td-warning: #9a6700;
+  --td-danger: #cf222e;
+  --td-muted: #636c76;
+  --td-gray-100: #1f2328;
+  --td-gray-200: #24292f;
+  --td-gray-300: #57606a;
+  --td-gray-400: #6e7781;
+  color-scheme: light;
+}
+
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop {
+    border-color: var(--td-surface-4);
+  }
+  html {
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-surface text-gray-100 antialiased;
+    overscroll-behavior-y: none;
+  }
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+  /* iOS zooms into inputs under 16px — keep them at 16px on phones. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  @media (min-width: 640px) {
+    input,
+    select,
+    textarea {
+      font-size: 14px;
+    }
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--td-surface-2);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--td-surface-4);
+    border-radius: 9999px;
+  }
+}
+
+/* ── Components ─────────────────────────────────────────────────────────────── */
+
+@utility card {
+  @apply rounded-lg border border-surface-4 bg-surface-2;
+}
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors select-none disabled:cursor-not-allowed disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply btn bg-accent-dim text-white hover:bg-accent;
+}
+@utility btn-ghost {
+  @apply btn border border-surface-4 bg-transparent text-gray-300 hover:bg-surface-3 hover:text-gray-100;
+}
+@utility btn-danger {
+  @apply btn border border-danger/40 bg-transparent text-danger hover:bg-danger/10;
+}
+@utility icon-btn {
+  @apply inline-flex h-9 w-9 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-3 hover:text-gray-100;
+}
+@utility input {
+  @apply w-full rounded-md border border-surface-4 bg-surface-3 px-3 py-2 text-gray-100 transition-colors placeholder:text-muted focus:border-accent focus:outline-hidden disabled:opacity-60;
+}
+@utility label {
+  @apply mb-1 block text-xs font-medium tracking-wide text-muted uppercase;
+}
+@utility section-title {
+  @apply mb-2 text-xs font-semibold tracking-wider text-muted uppercase;
+}
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}

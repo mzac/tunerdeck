@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from backend import config
+from backend.api import auth as auth_api
+from backend.api.auth import DEFAULT_LOGIN_KEY
+from backend.api import settings as settings_api
+from backend.api import streams as streams_api
+from backend.api import tv as tv_api
+from backend.api import users as users_api
+from backend.auth import hash_password
+from backend.database import AsyncSessionLocal, init_db
+from backend.hdhomerun.streams import StreamManager
+from backend.models import Setting, User
+
+logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("tunerdeck")
+
+STATIC_DIR = Path(os.getenv("STATIC_DIR", Path(__file__).parent.parent / "static"))
+
+
+async def bootstrap_admin() -> None:
+    """Create the first admin account on an empty database."""
+    async with AsyncSessionLocal() as db:
+        if await db.scalar(select(func.count()).select_from(User)):
+            return
+        password = config.ADMIN_PASSWORD or "admin"
+        db.add(
+            User(
+                username=config.ADMIN_USERNAME,
+                hashed_password=hash_password(password),
+                role="admin",
+                must_change_password=not config.ADMIN_PASSWORD,
+            )
+        )
+        if not config.ADMIN_PASSWORD:
+            # Lets the login page show the first-run credentials until changed.
+            db.add(Setting(key=DEFAULT_LOGIN_KEY, value=config.ADMIN_USERNAME))
+        await db.commit()
+        if config.ADMIN_PASSWORD:
+            logger.info("Created admin account '%s' from ADMIN_PASSWORD", config.ADMIN_USERNAME)
+        else:
+            logger.warning(
+                "Created default account %s/admin — you'll be asked to change it on first login", config.ADMIN_USERNAME
+            )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    await bootstrap_admin()
+    ffmpeg = shutil.which(config.FFMPEG_PATH) or config.FFMPEG_PATH
+    app.state.streams = StreamManager(
+        hls_root=config.HLS_DIR,
+        ffmpeg=ffmpeg,
+        idle_timeout=config.STREAM_IDLE_TIMEOUT,
+        preset=os.getenv("FFMPEG_PRESET", "veryfast"),
+    )
+    app.state.streams.start_reaper()
+    logger.info("TunerDeck %s started", config.VERSION)
+    yield
+    await app.state.streams.shutdown()
+    logger.info("TunerDeck stopped")
+
+
+app = FastAPI(
+    title="TunerDeck",
+    version=config.VERSION,
+    docs_url="/api/docs",
+    redoc_url=None,
+    openapi_url="/api/openapi.json",
+    lifespan=lifespan,
+)
+
+for r in (auth_api.router, users_api.router, settings_api.router, tv_api.router, streams_api.router):
+    app.include_router(r)
+
+
+@app.get("/health", tags=["health"])
+async def health():
+    """Liveness/readiness probe. Does not touch the HDHomeRun."""
+    return {"status": "ok", "version": config.VERSION}
+
+
+if (STATIC_DIR / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+
+
+@app.exception_handler(StarletteHTTPException)
+async def spa_fallback(request: Request, exc: StarletteHTTPException):
+    """Serve the React app for unknown non-API paths; JSON errors for the API."""
+    if exc.status_code == 404 and not request.url.path.startswith("/api/"):
+        candidate = (STATIC_DIR / request.url.path.lstrip("/")).resolve()
+        if candidate.is_file() and STATIC_DIR.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        index = STATIC_DIR / "index.html"
+        if index.exists():
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))

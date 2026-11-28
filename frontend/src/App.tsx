@@ -1,0 +1,36 @@
+import { useEffect } from 'react'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { Loader2 } from 'lucide-react'
+import { useAuth } from './store/auth'
+import { Layout } from './components/Layout'
+import { LoginPage } from './pages/Login'
+import { WatchPage } from './pages/Watch'
+import { GuidePage } from './pages/Guide'
+import { SettingsPage } from './pages/Settings'
+
+function RequireAuth({ children }: { children: React.ReactNode }) {
+  const { user, initialized } = useAuth()
+  if (!initialized) {
+    return <div className="h-[100dvh] flex items-center justify-center text-muted"><Loader2 className="w-6 h-6 animate-spin" /></div>
+  }
+  return user ? <>{children}</> : <Navigate to="/login" replace />
+}
+
+export default function App() {
+  const fetchMe = useAuth((s) => s.fetchMe)
+  useEffect(() => { fetchMe() }, [fetchMe])
+
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/" element={<RequireAuth><Layout /></RequireAuth>}>
+          <Route index element={<WatchPage />} />
+          <Route path="guide" element={<GuidePage />} />
+          <Route path="settings" element={<SettingsPage />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
+  )
+}

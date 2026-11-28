@@ -1,0 +1,89 @@
+"""Runtime configuration, read once from environment variables.
+
+Everything has a sensible default so `docker run` with no env vars works.
+Device settings (host, max streams, quality) can also be changed from the
+admin UI; an environment variable, when set, always wins and locks the
+corresponding field in the UI.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+from pathlib import Path
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+VERSION = os.getenv("TUNERDECK_VERSION", "dev")
+
+DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
+DATABASE_PATH = os.getenv("DATABASE_PATH", str(DATA_DIR / "tunerdeck.db"))
+
+# HLS segments are written here — tmpfs/emptyDir is ideal.
+HLS_DIR = Path(os.getenv("HLS_DIR", "/tmp/tunerdeck-hls"))
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+JWT_EXPIRE_HOURS = _int("SESSION_HOURS", 24 * 7)
+COOKIE_SECURE = _bool("COOKIE_SECURE", False)
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+# When set, the first-run admin gets this password and no forced change.
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+
+
+def _load_jwt_secret() -> str:
+    """JWT_SECRET env var, else a random secret persisted in DATA_DIR.
+
+    Persisting means sessions survive restarts without the user having to
+    generate a secret by hand — one less thing to configure.
+    """
+    env = os.getenv("JWT_SECRET", "")
+    if env:
+        return env
+    path = DATA_DIR / ".jwt_secret"
+    try:
+        if path.exists():
+            return path.read_text().strip()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        value = secrets.token_hex(32)
+        path.write_text(value)
+        path.chmod(0o600)
+        return value
+    except OSError:
+        # Read-only filesystem etc. — fall back to an ephemeral secret.
+        return secrets.token_hex(32)
+
+
+JWT_SECRET = _load_jwt_secret()
+
+# ── Device / streaming (env overrides — None means "use DB / default") ───────
+ENV_HDHOMERUN_HOST: str | None = os.getenv("HDHOMERUN_HOST") or None
+ENV_HDHOMERUN_PORT: int | None = int(os.environ["HDHOMERUN_PORT"]) if os.getenv("HDHOMERUN_PORT") else None
+ENV_MAX_STREAMS: int | None = int(os.environ["MAX_STREAMS"]) if os.getenv("MAX_STREAMS") else None
+ENV_DEFAULT_QUALITY: str | None = os.getenv("DEFAULT_QUALITY") or None
+
+# Hard ceiling — the UI grid is built for up to 4 tiles.
+STREAM_LIMIT_CEILING = 4
+
+# Seconds without a playlist request before a stream is considered abandoned.
+STREAM_IDLE_TIMEOUT = _int("STREAM_IDLE_TIMEOUT", 30)
+
+FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
+
+# SiliconDust cloud guide endpoint — overridable for testing / the fake device.
+GUIDE_URL = os.getenv("GUIDE_URL", "https://api.hdhomerun.com/api/guide")
+GUIDE_CACHE_SECONDS = _int("GUIDE_CACHE_SECONDS", 900)

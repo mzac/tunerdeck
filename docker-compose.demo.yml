@@ -1,0 +1,24 @@
+# Try TunerDeck without an HDHomeRun: a fake tuner with 8 test-pattern
+# channels, 4 tuners and a generated guide.
+#
+#   docker compose -f docker-compose.demo.yml up --build
+#   open http://localhost:8080   (admin / admin)
+services:
+  tunerdeck:
+    build: .
+    ports:
+      - "8080:8000"
+    environment:
+      HDHOMERUN_HOST: fake-hdhomerun
+      HDHOMERUN_PORT: "5004"
+      GUIDE_URL: http://fake-hdhomerun:5004/api/guide
+    tmpfs:
+      - /tmp/tunerdeck-hls:size=512m,uid=1000,gid=1000
+    depends_on:
+      - fake-hdhomerun
+
+  fake-hdhomerun:
+    build: tools/fake-hdhomerun
+    environment:
+      FAKE_BASE_URL: http://fake-hdhomerun:5004
+      TUNER_COUNT: "4"

@@ -1,0 +1,123 @@
+# Deployment
+
+TunerDeck ships as one multi-arch image (`linux/amd64`, `linux/arm64`):
+
+```
+ghcr.io/mzac/tunerdeck:latest     # latest release / main
+ghcr.io/mzac/tunerdeck:0.1.0      # pinned release
+```
+
+Requirements:
+
+- Network access from the container to the HDHomeRun (TCP 80 and 5004).
+- Outbound internet for the program guide (`api.hdhomerun.com`). Optional.
+- A persistent volume for `/data`.
+- CPU for transcoding. See [sizing](../README.md#hardware-sizing).
+
+## Docker
+
+```bash
+docker run -d --name tunerdeck --restart unless-stopped \
+  -p 8080:8000 \
+  -e HDHOMERUN_HOST=192.168.1.100 \
+  -v tunerdeck-data:/data \
+  --tmpfs /tmp/tunerdeck-hls:size=512m,uid=1000,gid=1000 \
+  ghcr.io/mzac/tunerdeck:latest
+```
+
+- `--tmpfs` keeps video segments in RAM, which saves SD-card and SSD writes. It's optional, but recommended.
+- The container runs as UID 1000. With a **named volume** (above), permissions are handled for you. With a **bind mount**, `chown 1000:1000` the host directory first.
+
+## Docker Compose
+
+```bash
+cp .env.example .env      # set HDHOMERUN_HOST
+docker compose up -d
+```
+
+See [`docker-compose.yml`](../docker-compose.yml). To build from source,
+uncomment `build: .`.
+
+Upgrade:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+## Kubernetes
+
+Manifests are in [`deploy/kubernetes`](../deploy/kubernetes) (kustomize):
+
+```bash
+# 1. point it at your tuner
+$EDITOR deploy/kubernetes/configmap.yaml
+
+# 2. (optional) preset the admin password
+kubectl create namespace tunerdeck
+kubectl -n tunerdeck create secret generic tunerdeck --from-literal=ADMIN_PASSWORD='choose-one'
+
+# 3. deploy
+kubectl apply -k deploy/kubernetes
+kubectl -n tunerdeck rollout status deploy/tunerdeck
+```
+
+What you get:
+
+| Object | Notes |
+|---|---|
+| `Deployment` | 1 replica, `Recreate` strategy (SQLite + in-process sessions), non-root, all capabilities dropped |
+| `PersistentVolumeClaim` | 256 Mi for `/data` |
+| `emptyDir` (Memory) | 512 Mi for HLS segments |
+| `Service` | ClusterIP on port 80 |
+| `Ingress` | example in `ingress.yaml` (uncomment it in `kustomization.yaml`) |
+
+**Networking:** pods must reach the HDHomeRun's LAN IP. With most CNIs (Flannel,
+Calico, Cilium in default mode) pod egress is NAT'd to the node IP, which works.
+If your cluster can't route to the LAN, add `hostNetwork: true` to the pod spec.
+
+**Ingress:** HLS is ordinary HTTP. No WebSocket annotations are needed. Turn
+off proxy buffering so segments aren't delayed, and set `COOKIE_SECURE: "true"`
+in the ConfigMap when using TLS.
+
+**Resources:** each active stream is one ffmpeg using roughly 0.3–1 core, so
+size `limits.cpu` for `MAX_STREAMS` at your chosen quality.
+
+## Reverse proxies and HTTPS
+
+To use TunerDeck away from home, put it behind HTTPS (or a VPN such as
+Tailscale or WireGuard). Ready-to-use configs:
+
+- [Caddy](../examples/caddy) (automatic certificates, easiest)
+- [nginx](../examples/nginx/tunerdeck.conf)
+- [Traefik](../examples/traefik/docker-compose.yml)
+
+Checklist:
+
+1. Proxy everything to the container's port 8000.
+2. Disable response buffering for `/api/streams/`.
+3. Allow up to ~30 s for the first playlist request (tuner lock + ffmpeg start).
+4. Set `COOKIE_SECURE=true`.
+
+TunerDeck runs uvicorn with `--proxy-headers`, so client IPs (used for login
+throttling) come from `X-Forwarded-For`.
+
+## Security notes
+
+- Change the default password (you're forced to on first login) or set `ADMIN_PASSWORD`.
+- Give family members **viewer** accounts.
+- Exposing it to the internet is reasonable behind HTTPS, but a VPN is better: anyone with an account can use your tuners and your server's CPU.
+- Back up `/data/tunerdeck.db` if you have many users. Otherwise there's nothing to lose.
+
+## Backup and reset
+
+```bash
+# backup
+docker cp tunerdeck:/data/tunerdeck.db ./tunerdeck-backup.db
+
+# reset a password
+docker exec tunerdeck python -m backend.cli reset-password admin 'new-password'
+
+# list / add users from the shell
+docker exec tunerdeck python -m backend.cli list-users
+docker exec tunerdeck python -m backend.cli create-user alice 'pass123' --role viewer
+```

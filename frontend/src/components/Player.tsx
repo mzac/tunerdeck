@@ -1,0 +1,273 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import Hls from 'hls.js/light'
+import { AlertCircle, Loader2, Maximize, RotateCw, Volume2, VolumeX, X } from 'lucide-react'
+import { api, ApiError, GuideChannel, Quality } from '../api'
+import { currentProgram, fmtTime, isAppleMobile, progress } from '../lib/time'
+import { ChannelLogo } from './ChannelLogo'
+
+// Streams this tab owns — stopped with sendBeacon if the tab is closed so
+// tuners are freed immediately instead of after the idle timeout.
+const liveSessions = new Set<string>()
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => liveSessions.forEach((id) => api.stopStreamBeacon(id)))
+}
+
+type Status = 'starting' | 'playing' | 'error'
+
+interface Props {
+  channel: string
+  channelName: string
+  guide?: GuideChannel
+  quality?: Quality
+  audible: boolean
+  soundOn: boolean
+  compact: boolean
+  onSelect: () => void
+  onUnmute: () => void
+  onMuteToggle: () => void
+  onClose: () => void
+}
+
+export function Player({ channel, channelName, guide, quality, audible, soundOn, compact, onSelect, onUnmute, onMuteToggle, onClose }: Props) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const [status, setStatus] = useState<Status>('starting')
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [controls, setControls] = useState(true)
+  const hideTimer = useRef<number | undefined>(undefined)
+
+  // ── Stream session + playback ─────────────────────────────────────────────
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    let cancelled = false
+    let sid: string | null = null
+    let hls: Hls | null = null
+
+    setStatus('starting')
+    setError(null)
+
+    const fail = async (fallback: string) => {
+      if (cancelled) return
+      let msg = fallback
+      try {
+        const s = (await api.streams()).streams.find((x) => x.id === sid)
+        if (s?.error) msg = s.error
+      } catch { /* ignore */ }
+      if (cancelled) return
+      setError(msg)
+      setStatus('error')
+      if (sid) {
+        liveSessions.delete(sid)
+        api.stopStream(sid).catch(() => {})
+        sid = null
+      }
+    }
+
+    const onPlaying = () => !cancelled && setStatus('playing')
+    video.addEventListener('playing', onPlaying)
+
+    api
+      .startStream(channel, quality)
+      .then((s) => {
+        if (cancelled) {
+          api.stopStream(s.id).catch(() => {})
+          return
+        }
+        sid = s.id
+        liveSessions.add(s.id)
+
+        // iOS/iPadOS: native HLS (AirPlay, battery, fullscreen all just work).
+        // Everything else: hls.js on Media Source Extensions.
+        if (isAppleMobile() && video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = s.playlist
+          video.addEventListener('error', () => fail('Playback error'), { once: true })
+        } else if (Hls.isSupported()) {
+          hls = new Hls({
+            liveSyncDurationCount: 2,
+            liveMaxLatencyDurationCount: 6,
+            maxLiveSyncPlaybackRate: 1.2,
+            manifestLoadingTimeOut: 25_000,
+            manifestLoadingMaxRetry: 2,
+            levelLoadingMaxRetry: 4,
+            backBufferLength: 10,
+            xhrSetup: (xhr) => { xhr.withCredentials = true },
+          })
+          hls.on(Hls.Events.ERROR, (_e, data) => {
+            if (!data.fatal) return
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls?.recoverMediaError()
+            else fail('Stream stopped')
+          })
+          hls.loadSource(s.playlist)
+          hls.attachMedia(video)
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = s.playlist // desktop Safari without MSE
+        } else {
+          fail('This browser cannot play live video')
+          return
+        }
+        video.play().catch(() => { /* autoplay blocked — the play overlay handles it */ })
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setError(e instanceof ApiError || e instanceof Error ? e.message : 'Could not start stream')
+        setStatus('error')
+      })
+
+    return () => {
+      cancelled = true
+      video.removeEventListener('playing', onPlaying)
+      hls?.destroy()
+      video.removeAttribute('src')
+      video.load()
+      if (sid) {
+        liveSessions.delete(sid)
+        api.stopStream(sid).catch(() => {})
+      }
+    }
+  }, [channel, quality, attempt])
+
+  // Mute in a layout effect so it runs inside the tap that caused it —
+  // iOS pauses videos that are unmuted outside a user gesture.
+  useLayoutEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    v.muted = !(audible && soundOn)
+    if (!v.muted && v.paused) v.play().catch(() => {})
+  }, [audible, soundOn])
+
+  // Auto-hide controls 3 s after the last interaction.
+  function poke() {
+    setControls(true)
+    window.clearTimeout(hideTimer.current)
+    hideTimer.current = window.setTimeout(() => setControls(false), 3000)
+  }
+  useEffect(() => {
+    if (status === 'playing') poke()
+    return () => window.clearTimeout(hideTimer.current)
+  }, [status])
+
+  function fullscreen() {
+    const box = boxRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => void }) | null
+    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {})
+    } else if (box?.requestFullscreen) {
+      box.requestFullscreen().catch(() => video?.webkitEnterFullscreen?.())
+    } else if (box?.webkitRequestFullscreen) {
+      box.webkitRequestFullscreen()
+    } else {
+      video?.webkitEnterFullscreen?.() // iPhone
+    }
+  }
+
+  const prog = currentProgram(guide)
+  const muted = !(audible && soundOn)
+  const show = controls || status !== 'playing'
+
+  return (
+    <div
+      ref={boxRef}
+      className={`relative bg-black overflow-hidden rounded-lg aspect-video ring-2 transition-shadow ${
+        audible && compact ? 'ring-accent' : 'ring-transparent'
+      }`}
+      onPointerMove={poke}
+      onClick={() => { onSelect(); poke() }}
+      onDoubleClick={fullscreen}
+    >
+      <video ref={videoRef} className="absolute inset-0 w-full h-full object-contain" playsInline autoPlay muted />
+
+      {status === 'starting' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/80 text-sm">
+          <Loader2 className="w-7 h-7 animate-spin" />
+          Tuning {channelName || channel}…
+        </div>
+      )}
+
+      {status === 'error' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center bg-black/80">
+          <AlertCircle className="w-7 h-7 text-danger" />
+          <div className="text-sm text-white/90 max-w-xs">{error}</div>
+          <button className="btn-ghost text-white border-white/30" onClick={(e) => { e.stopPropagation(); setAttempt((a) => a + 1) }}>
+            <RotateCw className="w-4 h-4" /> Try again
+          </button>
+        </div>
+      )}
+
+      {/* Top bar: channel + now playing */}
+      <div
+        className={`absolute inset-x-0 top-0 p-2 sm:p-3 bg-gradient-to-b from-black/80 to-transparent text-white transition-opacity duration-300 pointer-events-none ${
+          show ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <ChannelLogo src={guide?.ImageURL} size="sm" />
+          <span className="font-mono text-xs text-white/70">{channel}</span>
+          <span className="text-sm font-semibold truncate">{channelName}</span>
+        </div>
+        {prog && (
+          <div className="mt-1 max-w-md">
+            <div className="text-xs text-white/90 truncate">{prog.Title}{prog.EpisodeTitle ? ` · ${prog.EpisodeTitle}` : ''}</div>
+            <div className="flex items-center gap-2 mt-1">
+              <div className="h-0.5 flex-1 bg-white/25 rounded-full overflow-hidden">
+                <div className="h-full bg-accent" style={{ width: `${progress(prog)}%` }} />
+              </div>
+              <span className="text-[10px] text-white/70 tabular-nums">{fmtTime(prog.StartTime)}–{fmtTime(prog.EndTime)}</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Big unmute prompt — autoplay rules start everything muted */}
+      {status === 'playing' && audible && !soundOn && (
+        <button
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center gap-2 px-4 py-2.5 rounded-full bg-black/70 text-white text-sm font-medium backdrop-blur hover:bg-black/80"
+          onClick={(e) => { e.stopPropagation(); onSelect(); onUnmute() }}
+        >
+          <VolumeX className="w-5 h-5" /> Tap to unmute
+        </button>
+      )}
+
+      {/* Bottom controls */}
+      <div
+        className={`absolute inset-x-0 bottom-0 p-2 flex items-center justify-end gap-1 bg-gradient-to-t from-black/70 to-transparent transition-opacity duration-300 ${
+          show ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        {compact && audible && soundOn && (
+          <span className="mr-auto ml-1 text-[10px] uppercase tracking-wide font-semibold text-accent">Audio</span>
+        )}
+        <CtrlButton
+          label={muted ? 'Unmute' : 'Mute'}
+          onClick={() => {
+            if (!audible) {
+              // Moving audio to this tile always turns sound on.
+              onSelect()
+              if (!soundOn) onUnmute()
+            } else {
+              onMuteToggle()
+            }
+          }}
+        >
+          {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+        </CtrlButton>
+        <CtrlButton label="Fullscreen" onClick={fullscreen}><Maximize className="w-5 h-5" /></CtrlButton>
+        <CtrlButton label="Close" onClick={onClose}><X className="w-5 h-5" /></CtrlButton>
+      </div>
+    </div>
+  )
+}
+
+function CtrlButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      title={label}
+      aria-label={label}
+      className="w-10 h-10 inline-flex items-center justify-center rounded-full text-white hover:bg-white/15 active:bg-white/25"
+      onClick={(e) => { e.stopPropagation(); onClick() }}
+    >
+      {children}
+    </button>
+  )
+}

@@ -1,0 +1,125 @@
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ListVideo, Settings as SettingsIcon, Tv, X } from 'lucide-react'
+import { useAuth } from '../store/auth'
+import { useTv } from '../store/tv'
+import { useWatch } from '../store/watch'
+import { Player } from '../components/Player'
+import { ChannelList } from '../components/ChannelList'
+
+export function WatchPage() {
+  const { tiles, audioKey, soundOn, quality, focus, remove, setSoundOn } = useWatch()
+  const { device, channels, guideMap, loading, error, refreshStreams } = useTv()
+  const user = useAuth((s) => s.user)
+  const [sheet, setSheet] = useState(false)
+
+  // Keep the stream counter fresh.
+  useEffect(() => {
+    refreshStreams()
+    const id = window.setInterval(refreshStreams, 10_000)
+    return () => window.clearInterval(id)
+  }, [refreshStreams, tiles.length])
+
+  const notConfigured = device && !device.configured
+  const offline = device?.configured && device.online === false
+  const n = tiles.length
+  const compact = n > 1
+
+  // 1 tile: big. 2: side by side. 3–4: 2×2. Phones in portrait stack them.
+  const grid = n <= 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+  const fit = n === 2 ? '' : 'lg:max-w-[calc((100dvh-7rem)*16/9)]'
+
+  return (
+    <div className="flex h-full min-h-0">
+      <section className="flex-1 min-w-0 overflow-y-auto p-2 sm:p-4">
+        {notConfigured || offline ? (
+          <Notice
+            title={notConfigured ? 'No HDHomeRun configured' : 'HDHomeRun unreachable'}
+            body={notConfigured ? 'Tell TunerDeck where your tuner is to start watching.' : device?.error ?? ''}
+            admin={!!user?.is_admin}
+          />
+        ) : n === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center gap-3 text-muted px-6">
+            <Tv className="w-12 h-12" />
+            <div className="text-gray-200 font-medium">Pick a channel to start watching</div>
+            <div className="text-sm max-w-sm">
+              Tap a channel to watch it. Use <b className="text-gray-200">+</b> to add up to 4 channels side by side.
+            </div>
+            <button className="btn-primary lg:hidden mt-2" onClick={() => setSheet(true)}>
+              <ListVideo className="w-4 h-4" /> Browse channels
+            </button>
+            {loading && <div className="text-xs">Loading channels…</div>}
+            {error && <div className="text-xs text-danger">{error}</div>}
+          </div>
+        ) : (
+          <div className={`grid ${grid} gap-2 sm:gap-3 mx-auto ${fit}`}>
+            {tiles.map((t) => (
+              <Player
+                key={t.key}
+                channel={t.channel}
+                channelName={channels.find((c) => c.GuideNumber === t.channel)?.GuideName ?? ''}
+                guide={guideMap.get(t.channel)}
+                quality={quality ?? undefined}
+                audible={t.key === audioKey}
+                soundOn={soundOn}
+                compact={compact}
+                onSelect={() => focus(t.key)}
+                onUnmute={() => setSoundOn(true)}
+                onMuteToggle={() => setSoundOn(!soundOn)}
+                onClose={() => remove(t.key)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Desktop: channel sidebar */}
+      <aside className="hidden lg:flex w-80 xl:w-96 flex-shrink-0 flex-col border-l border-surface-4 bg-surface-1">
+        <ChannelList />
+      </aside>
+
+      {/* Phone/tablet: floating button + bottom sheet */}
+      {!notConfigured && !offline && n > 0 && (
+        <button
+          className="lg:hidden fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 btn-primary rounded-full shadow-lg px-4 py-3"
+          onClick={() => setSheet(true)}
+        >
+          <ListVideo className="w-5 h-5" /> Channels
+        </button>
+      )}
+      {sheet && (
+        <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/50" onClick={() => setSheet(false)}>
+          <div
+            className="bg-surface-1 rounded-t-2xl h-[80dvh] flex flex-col pb-safe shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 pt-3">
+              <div className="font-semibold">Channels</div>
+              <button className="icon-btn" onClick={() => setSheet(false)} aria-label="Close"><X className="w-5 h-5" /></button>
+            </div>
+            <ChannelList onPicked={() => setSheet(false)} />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Notice({ title, body, admin }: { title: string; body: string; admin: boolean }) {
+  return (
+    <div className="h-full flex items-center justify-center p-6">
+      <div className="card p-6 max-w-md text-center space-y-3">
+        <Tv className="w-10 h-10 mx-auto text-muted" />
+        <div className="font-semibold">{title}</div>
+        <div className="text-sm text-muted break-words">{body}</div>
+        {admin ? (
+          <Link to="/settings" className="btn-primary">
+            <SettingsIcon className="w-4 h-4" /> Open settings
+          </Link>
+        ) : (
+          <div className="text-xs text-muted">Ask an administrator to set up the tuner.</div>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,52 @@
+# Configuration
+
+TunerDeck is configured with environment variables, and admins can change
+the device settings from **Settings** in the UI.
+
+Precedence: **environment variable → value saved in the UI → default**. A field
+set by an environment variable is read-only in the UI.
+
+## Device and streaming
+
+| Variable | UI | Default | Description |
+|---|---|---|---|
+| `HDHOMERUN_HOST` | ✅ | — | IP/hostname of the HDHomeRun. Use **Settings → Find my HDHomeRun** if you don't know it |
+| `HDHOMERUN_PORT` | ✅ | `80` | HTTP API port. Streams come from the URLs in the device's lineup (normally port 5004) |
+| `MAX_STREAMS` | ✅ | `4` | Max simultaneous streams across **all** users, 1–4. Automatically capped at the device's tuner count |
+| `DEFAULT_QUALITY` | ✅ | `medium` | Used when a viewer hasn't picked a quality. `low` = 360p ~0.9 Mbit/s, `medium` = 540p ~1.9 Mbit/s, `high` = 720p ~3.6 Mbit/s |
+| `STREAM_IDLE_TIMEOUT` | | `30` | Seconds without playlist/segment requests before a stream is stopped |
+| `FFMPEG_PRESET` | | `veryfast` | x264 speed/quality trade-off: `ultrafast`, `superfast`, `veryfast`, `faster`, `fast` |
+| `FFMPEG_PATH` | | `ffmpeg` | Path to the ffmpeg binary |
+| `HLS_DIR` | | `/tmp/tunerdeck-hls` | Where live segments are written. Mount a tmpfs here |
+
+Viewers can override the quality for their own device in **Settings → Playback**.
+
+## Guide
+
+| Variable | Default | Description |
+|---|---|---|
+| `GUIDE_URL` | `https://api.hdhomerun.com/api/guide` | Guide endpoint. Only change it for testing (the fake tuner serves `/api/guide`) |
+| `GUIDE_CACHE_SECONDS` | `900` | How long guide responses are cached |
+
+The guide uses the device's `DeviceAuth` token from `/discover.json`. It works
+with any current HDHomeRun firmware, and doesn't need an HDHomeRun DVR
+subscription for the basic listings.
+
+## Accounts and sessions
+
+| Variable | Default | Description |
+|---|---|---|
+| `ADMIN_USERNAME` | `admin` | First admin account, created only when the database is empty |
+| `ADMIN_PASSWORD` | — | Its password. If unset, it is `admin` and must be changed at first sign-in |
+| `SESSION_HOURS` | `168` (7 days) | Sign-in lifetime |
+| `COOKIE_SECURE` | `false` | Mark the session cookie `Secure`. Set `true` behind HTTPS |
+| `JWT_SECRET` | generated | Signing key for sessions. If unset, a random key is created and stored in `/data/.jwt_secret` |
+
+## Storage and logging
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATA_DIR` | `/data` | Persistent data directory |
+| `DATABASE_PATH` | `$DATA_DIR/tunerdeck.db` | SQLite database file |
+| `LOG_LEVEL` | `INFO` | `DEBUG` also logs ffmpeg's messages per stream |
+| `TZ` | UTC | Container time zone (log timestamps only; the guide uses the browser's time zone) |

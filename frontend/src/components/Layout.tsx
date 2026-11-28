@@ -1,0 +1,92 @@
+import { useEffect } from 'react'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { CalendarDays, Moon, MonitorPlay, Settings, Sun } from 'lucide-react'
+import { useTheme } from '../store/theme'
+import { useTv } from '../store/tv'
+import { useAuth } from '../store/auth'
+import { ChangePasswordModal } from './ChangePasswordModal'
+import { Logo } from './Logo'
+
+const NAV = [
+  { to: '/', label: 'Watch', icon: MonitorPlay, end: true },
+  { to: '/guide', label: 'Guide', icon: CalendarDays, end: false },
+  { to: '/settings', label: 'Settings', icon: Settings, end: false },
+]
+
+export function Layout() {
+  const { theme, toggle } = useTheme()
+  const load = useTv((s) => s.load)
+  const { activeStreams, streamLimit, refreshStreams } = useTv()
+  const user = useAuth((s) => s.user)
+  const { pathname } = useLocation()
+
+  useEffect(() => { load() }, [load])
+
+  // Leaving Watch stops its players (frees tuners); re-count once they've stopped.
+  useEffect(() => {
+    const once = window.setTimeout(refreshStreams, 1500)
+    const every = window.setInterval(refreshStreams, 15_000)
+    return () => { window.clearTimeout(once); window.clearInterval(every) }
+  }, [pathname, refreshStreams])
+
+  return (
+    <div className="h-[100dvh] flex flex-col">
+      <header className="pt-safe flex-shrink-0 border-b border-surface-4 bg-surface-1">
+        <div className="h-14 px-3 sm:px-4 flex items-center gap-4">
+          <Logo />
+          <nav className="hidden sm:flex items-center gap-1 ml-4">
+            {NAV.map(({ to, label, icon: Icon, end }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                className={({ isActive }) =>
+                  `flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                    isActive ? 'bg-surface-3 text-gray-100' : 'text-muted hover:text-gray-100'
+                  }`
+                }
+              >
+                <Icon className="w-4 h-4" /> {label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="ml-auto flex items-center gap-2">
+            <span
+              className={`text-xs px-2 py-1 rounded-full border tabular-nums ${
+                activeStreams >= streamLimit ? 'border-warning/50 text-warning' : 'border-surface-4 text-muted'
+              }`}
+              title="Streams in use on the tuner (all users)"
+            >
+              {activeStreams}/{streamLimit} streams
+            </span>
+            <button className="icon-btn" onClick={toggle} aria-label="Toggle theme">
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 min-h-0 overflow-hidden">
+        <Outlet />
+      </main>
+
+      {/* Phone tab bar */}
+      <nav className="sm:hidden flex-shrink-0 border-t border-surface-4 bg-surface-1 pb-safe grid grid-cols-3">
+        {NAV.map(({ to, label, icon: Icon, end }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={end}
+            className={({ isActive }) =>
+              `flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium ${isActive ? 'text-accent' : 'text-muted'}`
+            }
+          >
+            <Icon className="w-5 h-5" /> {label}
+          </NavLink>
+        ))}
+      </nav>
+
+      {user?.must_change_password && <ChangePasswordModal forced />}
+    </div>
+  )
+}
