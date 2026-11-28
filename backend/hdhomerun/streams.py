@@ -28,6 +28,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 PLAYLIST_NAME = "index.m3u8"
@@ -137,11 +139,43 @@ def build_ffmpeg_cmd(ffmpeg: str, source_url: str, out_dir: Path, quality: str, 
     ]
 
 
+# X-HDHomeRun-Error codes returned with HTTP 5xx by the tuner.
+HDHOMERUN_ERRORS = {
+    "801": "The HDHomeRun doesn't know this channel. Try a channel scan in Settings.",
+    "805": "All tuners are in use (a TV or another app may be using them). Stop a stream and try again.",
+    "806": "The tuner couldn't lock onto this channel. The signal may be too weak right now.",
+    "807": "The tuner got no video from this channel. The signal may be too weak right now.",
+    "811": "This channel is copy-protected (DRM) and can't be streamed.",
+}
+
+
+def is_device_refusal(lines: list[str]) -> bool:
+    """ffmpeg reports every HTTP 5xx from the tuner as a generic "5XX"."""
+    text = " ".join(lines)
+    return any(k in text for k in ("5XX", "503", "Service Unavailable", "Server Error"))
+
+
+async def probe_device_error(url: str, transport: httpx.AsyncBaseTransport | None = None) -> str | None:
+    """Ask the HDHomeRun directly why it refuses a stream (ffmpeg hides the code)."""
+    try:
+        async with httpx.AsyncClient(timeout=8, transport=transport) as client:
+            async with client.stream("GET", url) as resp:
+                if resp.status_code < 400:
+                    return None  # works now — transient
+                header = resp.headers.get("X-HDHomeRun-Error", "")
+                code = header.split(" ", 1)[0]
+                if code in HDHOMERUN_ERRORS:
+                    return HDHOMERUN_ERRORS[code]
+                return f"The HDHomeRun refused the stream ({header or f'HTTP {resp.status_code}'})."
+    except httpx.HTTPError:
+        return None
+
+
 def explain_ffmpeg_error(lines: list[str], returncode: int | None) -> str:
     """Turn ffmpeg stderr into a message a viewer can understand."""
     text = " ".join(lines)
-    if "503" in text or "Service Unavailable" in text:
-        return "All tuners are busy — stop another stream and try again."
+    if is_device_refusal(lines):
+        return "The HDHomeRun refused the stream. All tuners may be in use by another app or TV."
     if "404" in text or "Not Found" in text:
         return "This channel is not available right now."
     if "Connection refused" in text or "timed out" in text.lower():
@@ -164,6 +198,7 @@ class StreamSession:
     last_access: float = field(default_factory=time.monotonic)
     proc: asyncio.subprocess.Process | None = None
     error: str | None = None
+    attempts: int = 0
     stderr_tail: deque[str] = field(default_factory=lambda: deque(maxlen=20))
     _tasks: list[asyncio.Task] = field(default_factory=list)
 
@@ -199,6 +234,9 @@ class StreamManager:
         self.idle_timeout = idle_timeout
         self.preset = preset
         self.sessions: dict[str, StreamSession] = {}
+        # When the tuner refuses at startup (often a tuner still being released
+        # after a channel change), wait and try again before giving up.
+        self.retry_delays: tuple[float, ...] = (1.5, 3.0)
         self._lock = asyncio.Lock()
         self._reaper: asyncio.Task | None = None
 
@@ -267,14 +305,8 @@ class StreamManager:
                 source_url=source_url,
                 out_dir=out_dir,
             )
-            cmd = build_ffmpeg_cmd(self.ffmpeg, source_url, out_dir, session.quality, self.preset)
             try:
-                session.proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.PIPE,
-                )
+                await self._spawn(session)
             except FileNotFoundError as exc:
                 shutil.rmtree(out_dir, ignore_errors=True)
                 raise RuntimeError("ffmpeg is not installed") from exc
@@ -304,23 +336,54 @@ class StreamManager:
 
     # ── internals ─────────────────────────────────────────────────────────────
 
+    async def _spawn(self, session: StreamSession) -> None:
+        session.attempts += 1
+        session.stderr_tail.clear()
+        cmd = build_ffmpeg_cmd(self.ffmpeg, session.source_url, session.out_dir, session.quality, self.preset)
+        session.proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
     async def _watch(self, session: StreamSession) -> None:
-        proc = session.proc
-        assert proc is not None and proc.stderr is not None
         while True:
-            line = await proc.stderr.readline()
-            if not line:
-                break
-            text = line.decode(errors="replace").strip()
-            if text:
-                session.stderr_tail.append(text)
-                logger.debug("ffmpeg[%s]: %s", session.id[:8], text)
-        rc = await proc.wait()
-        if session.id in self.sessions and rc not in (0, -15, 255):
-            session.error = explain_ffmpeg_error(list(session.stderr_tail), rc)
-            logger.warning("Stream %s ended: %s", session.id, session.error)
-        elif session.id in self.sessions and session.error is None:
-            session.error = "Stream ended."
+            proc = session.proc
+            assert proc is not None and proc.stderr is not None
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                text = line.decode(errors="replace").strip()
+                if text:
+                    session.stderr_tail.append(text)
+                    logger.debug("ffmpeg[%s]: %s", session.id[:8], text)
+            rc = await proc.wait()
+            if session.id not in self.sessions:
+                return  # stopped on purpose
+            if rc in (0, -15, 255):
+                session.error = session.error or "Stream ended."
+                return
+
+            lines = list(session.stderr_tail)
+            refused = is_device_refusal(lines)
+            retry_no = session.attempts  # 1 after the first failure
+            if refused and not session.playlist_path.exists() and retry_no <= len(self.retry_delays):
+                delay = self.retry_delays[retry_no - 1]
+                logger.info("Stream %s: tuner refused, retrying in %.1fs (%d)", session.id, delay, retry_no)
+                await asyncio.sleep(delay)
+                if session.id not in self.sessions:
+                    return
+                await self._spawn(session)
+                continue
+
+            message = explain_ffmpeg_error(lines, rc)
+            if refused:
+                message = await probe_device_error(session.source_url) or message
+            session.error = message
+            logger.warning("Stream %s ended after %d attempt(s): %s", session.id, session.attempts, message)
+            return
 
     async def _stop_locked(self, sid: str) -> bool:
         session = self.sessions.pop(sid, None)

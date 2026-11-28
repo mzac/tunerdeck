@@ -179,7 +179,8 @@ less at `low` or with `FFMPEG_PRESET=ultrafast`. Bandwidth to each viewer is abo
 | Symptom | Fix |
 |---|---|
 | "HDHomeRun unreachable" | Can the server reach it? `curl http://<ip>/discover.json` from the Docker host. In Kubernetes, the pod network must route to your LAN |
-| "All tuners are busy" | Something else (another app, a TV) is using the tuners, or the stream limit is reached. Admins can stop streams in **Settings → Active streams** |
+| "All tuners are in use" / "HDHomeRun refused the stream" | Another app or TV is using the tuners (check **Settings → HDHomeRun** for which channel each tuner is on), or the stream limit is reached. TunerDeck retries twice on its own before showing this. Admins can stop streams in **Settings → Active streams** |
+| "Tuner couldn't lock" / "no video" | Weak signal on that channel right now. Check the signal bars in **Settings → HDHomeRun** |
 | "This channel is copy-protected" | DRM channels (some cable) can't be streamed by any third-party app |
 | Video stutters | Lower the quality, or set `FFMPEG_PRESET=ultrafast`. Check the CPU with `docker stats` |
 | No guide | The guide comes from SiliconDust's cloud and needs internet access plus a device with current firmware |

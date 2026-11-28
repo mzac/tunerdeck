@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import httpx
 import pytest
 
 from backend.deps import get_device
@@ -13,6 +14,7 @@ from backend.hdhomerun.streams import (
     build_ffmpeg_cmd,
     explain_ffmpeg_error,
     is_safe_segment_name,
+    probe_device_error,
 )
 from backend.main import app
 from tests.conftest import FAKE_FFMPEG, login
@@ -58,7 +60,7 @@ def test_ffmpeg_cmd_profiles(tmp_path: Path):
 
 
 def test_explain_errors():
-    assert "tuners are busy" in explain_ffmpeg_error(["HTTP error 503 Service Unavailable"], 1)
+    assert "refused" in explain_ffmpeg_error(["Server returned 5XX Server Error reply"], 1)
     assert "not available" in explain_ffmpeg_error(["Server returned 404 Not Found"], 1)
     assert "exit 1" in explain_ffmpeg_error([], 1)
 
@@ -110,9 +112,11 @@ async def test_manager_reaps_idle(tmp_path):
 @pytest.mark.asyncio
 async def test_manager_reports_busy_tuner(tmp_path):
     m = StreamManager(hls_root=tmp_path, ffmpeg=str(FAKE_FFMPEG))
+    m.retry_delays = (0.05, 0.05)
     s = await m.start(username="u", channel="1", channel_name="c", source_url="http://h/busy", quality="low", limit=4)
     assert await m.wait_for_playlist(s, timeout=5) is False
-    assert "busy" in (s.error or "")
+    assert s.attempts == 3  # first try + 2 retries
+    assert "refused" in (s.error or "")
     # failed sessions don't count against the limit
     await m.start(username="u", channel="2", channel_name="c", source_url="http://h/2", quality="low", limit=1)
     await m.shutdown()
@@ -164,3 +168,28 @@ async def test_streams_are_private(client, stub_device):
     assert (await client.get(s["playlist"])).status_code == 404
     assert (await client.delete(f"/api/streams/{s['id']}")).status_code == 404
     assert (await client.get("/api/streams")).json()["streams"] == []
+
+
+@pytest.mark.asyncio
+async def test_manager_retries_transient_refusal(tmp_path):
+    m = StreamManager(hls_root=tmp_path, ffmpeg=str(FAKE_FFMPEG))
+    m.retry_delays = (0.05, 0.05)
+    s = await m.start(username="u", channel="1", channel_name="c", source_url="http://h/flaky", quality="low", limit=4)
+    assert await m.wait_for_playlist(s, timeout=5) is True
+    assert s.attempts == 2 and s.error is None
+    await m.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_probe_translates_hdhomerun_error_codes():
+    def handler(req: httpx.Request) -> httpx.Response:
+        code = req.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(503, headers={"X-HDHomeRun-Error": f"{code} Something"})
+
+    t = httpx.MockTransport(handler)
+    assert "in use" in await probe_device_error("http://h/auto/805", t)
+    assert "signal" in await probe_device_error("http://h/auto/807", t)
+    assert "copy-protected" in await probe_device_error("http://h/auto/811", t)
+    assert "999 Something" in await probe_device_error("http://h/auto/999", t)
+    ok = httpx.MockTransport(lambda r: httpx.Response(200, content=b"ts"))
+    assert await probe_device_error("http://h/auto/v5.1", ok) is None

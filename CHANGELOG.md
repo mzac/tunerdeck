@@ -7,6 +7,7 @@ All notable changes are documented here. This project follows [Semantic Versioni
 First release. Extracted from the HDHomeRun plugin of [UHLD](https://github.com/mzac/uhld) and rebuilt as a standalone app.
 
 ### Added
+- Automatic retry when the HDHomeRun briefly refuses a stream, and plain-language errors from its `X-HDHomeRun-Error` codes (tuners in use, weak signal, DRM).
 - Live TV in every major browser (Chrome, Edge, Firefox, Opera, Safari; iPhone, iPad and Android) via HLS: hls.js, or native playback on iOS.
 - Up to 4 simultaneous streams in a responsive grid; tap a tile to choose its audio.
 - Pause/resume live TV with a 60-second server buffer, LIVE indicator and "Go live" button; Stop per tile and Stop all.
