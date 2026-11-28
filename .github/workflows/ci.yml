@@ -48,7 +48,7 @@ jobs:
       - run: pip install playwright && python -m playwright install --with-deps chromium
       - run: python tools/screenshots.py --url http://localhost:8080 --new-password ci-password-123 --out screenshots
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: screenshots
           path: screenshots/
