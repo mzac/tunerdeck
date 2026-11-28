@@ -34,7 +34,7 @@ Errors are `{"detail": "message"}` with a meaningful HTTP status.
 |---|---|---|---|
 | GET | `/api/streams` | user | `{active, limit, streams: [...]}` (your own; admins see all) |
 | POST | `/api/streams` | user | `{channel: "5.1", quality?: "low"\|"medium"\|"high"}` → 201 `StreamInfo`. 404 unknown channel, 422 DRM, 429 limit reached |
-| GET | `/api/streams/{id}/index.m3u8` | owner/admin | HLS playlist. The first request waits (≤20 s) for the stream to start. 410 if the stream died (with the reason) |
+| GET | `/api/streams/{id}/index.m3u8` | owner/admin | HLS playlist. The first request waits (≤30 s, including tuner retries) for the stream to start. 410 if the stream died (with the reason) |
 | GET | `/api/streams/{id}/seg_NNNNN.ts` | owner/admin | MPEG-TS segment |
 | DELETE | `/api/streams/{id}` | owner/admin | Stop the stream |
 | POST | `/api/streams/{id}/stop` | owner/admin | Same, for `navigator.sendBeacon` |

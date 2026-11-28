@@ -13,6 +13,7 @@ from backend.hdhomerun.streams import (
     StreamManager,
     build_ffmpeg_cmd,
     explain_ffmpeg_error,
+    is_device_refusal,
     is_safe_segment_name,
     probe_device_error,
 )
@@ -187,9 +188,37 @@ async def test_probe_translates_hdhomerun_error_codes():
         return httpx.Response(503, headers={"X-HDHomeRun-Error": f"{code} Something"})
 
     t = httpx.MockTransport(handler)
-    assert "in use" in await probe_device_error("http://h/auto/805", t)
-    assert "signal" in await probe_device_error("http://h/auto/807", t)
-    assert "copy-protected" in await probe_device_error("http://h/auto/811", t)
-    assert "999 Something" in await probe_device_error("http://h/auto/999", t)
+    busy = await probe_device_error("http://h/auto/805", t)
+    assert "in use" in busy.message and not busy.permanent and not busy.ok
+    assert "signal" in (await probe_device_error("http://h/auto/807", t)).message
+    drm = await probe_device_error("http://h/auto/811", t)
+    assert "copy-protected" in drm.message and drm.permanent
+    assert "999 Something" in (await probe_device_error("http://h/auto/999", t)).message
     ok = httpx.MockTransport(lambda r: httpx.Response(200, content=b"ts"))
-    assert await probe_device_error("http://h/auto/v5.1", ok) is None
+    assert (await probe_device_error("http://h/auto/v5.1", ok)).ok
+
+
+@pytest.mark.asyncio
+async def test_probe_never_raises():
+    def boom(req):
+        raise ValueError("weird")
+
+    res = await probe_device_error("http://h/auto/v5.1", httpx.MockTransport(boom))
+    assert res.ok is False and res.message is None
+
+
+def test_refusal_detection_is_specific():
+    assert is_device_refusal(["Error opening input files: Server returned 5XX Server Error reply"])
+    assert not is_device_refusal(["Stream #0:1503: invalid data, packet size 1503"])
+
+
+@pytest.mark.asyncio
+async def test_stop_during_retry_leaves_no_ffmpeg(tmp_path):
+    m = StreamManager(hls_root=tmp_path, ffmpeg=str(FAKE_FFMPEG))
+    m.retry_delays = (0.3, 0.3)
+    s = await m.start(username="u", channel="1", channel_name="c", source_url="http://h/busy", quality="low", limit=4)
+    await asyncio.sleep(0.15)  # first attempt has failed; watcher is sleeping before the retry
+    await m.stop(s.id)
+    await asyncio.sleep(0.5)  # past the retry delay
+    assert s.attempts == 1  # no respawn after stop
+    assert s.proc is None or s.proc.returncode is not None

@@ -99,7 +99,7 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
           // pause we resume where the viewer left off (the server keeps ~60 s).
           hls = new Hls({
             liveSyncDurationCount: 2,
-            manifestLoadingTimeOut: 25_000,
+            manifestLoadingTimeOut: 35_000, // server waits up to 30 s (tuner retries)
             manifestLoadingMaxRetry: 2,
             levelLoadingMaxRetry: 4,
             backBufferLength: 10,

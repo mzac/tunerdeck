@@ -95,7 +95,7 @@ Checklist:
 
 1. Proxy everything to the container's port 8000.
 2. Disable response buffering for `/api/streams/`.
-3. Allow up to ~30 s for the first playlist request (tuner lock + ffmpeg start).
+3. Allow up to ~35 s for the first playlist request (tuner lock, ffmpeg start, retries).
 4. Set `COOKIE_SECURE=true`.
 
 TunerDeck runs uvicorn with `--proxy-headers`, so client IPs (used for login

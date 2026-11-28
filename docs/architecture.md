@@ -73,7 +73,7 @@ sequenceDiagram
   H-->>F: MPEG-TS (MPEG-2 1080i + AC-3)
   A-->>B: 201 {id, playlist}
   B->>A: GET /api/streams/{id}/index.m3u8
-  Note over A: waits until ffmpeg writes<br/>the first playlist (~2–3 s)
+  Note over A: waits until ffmpeg writes<br/>the first playlist (~2–3 s, ≤30 s with retries)
   F-->>F: writes seg_00000.ts, index.m3u8
   A-->>B: playlist
   loop every 2 s
@@ -139,9 +139,30 @@ effective limit = min(MAX_STREAMS setting (1–4), device TunerCount)
 ```
 
 The limit is global across all users, because tuners are a shared physical
-resource. Failed sessions (for example ffmpeg exited with "503 all tuners busy"
-because a TV elsewhere grabbed a tuner) don't count. When the device itself
-refuses, the user sees *"All tuners are busy"* instead of a generic error.
+resource. Failed sessions don't count toward it.
+
+### When the tuner refuses
+
+The HDHomeRun answers a stream request with HTTP 5xx and an
+`X-HDHomeRun-Error` header when it can't serve it. ffmpeg only reports a
+generic "5XX", so on a refusal while starting, TunerDeck:
+
+1. **Probes** the stream URL itself (3 s timeout) to read the real code.
+2. **Retries** after 1.5 s and then 3 s, or immediately if the probe found the
+   tuner free again. Tuners are often still being released right after a
+   channel change. Permanent codes (801 unknown channel, 811 DRM) are not retried.
+3. Otherwise **reports** a plain-language reason:
+
+| Code | Shown to the viewer |
+|---|---|
+| 805 | All tuners are in use (a TV or another app may be using them) |
+| 806 / 807 | Couldn't lock / no video: the signal may be too weak |
+| 811 | Copy-protected (DRM) |
+| 801 | Unknown channel, so run a channel scan |
+
+Respawns happen under the manager lock, so a Stop (or the idle reaper) during a
+retry can never leave an orphaned ffmpeg holding a tuner. The first playlist
+request waits up to 30 s to cover this.
 
 ## Authentication and authorization
 
