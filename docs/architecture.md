@@ -101,10 +101,14 @@ reaper** stops any session that hasn't been requested for
 - **Deinterlace only interlaced frames**: most ATSC/cable HD is 1080i.
 - **Downscale only**: SD channels are never upscaled.
 - **2-second keyframe interval = segment length**: every segment starts with a keyframe, so a player can join at any segment.
-- **6-segment sliding window, deleted as it goes**: each stream uses a few MB of RAM in the tmpfs.
+- **30-segment (60 s) sliding window, deleted as it goes**: lets viewers pause and resume where they left off. It costs ~15 MB of tmpfs per stream at medium quality.
 
-Latency is about 4–6 s behind the antenna: a 2 s segment, plus the player
-holding 2 segments.
+Playback starts about 4–6 s behind the antenna (a 2 s segment, plus the player
+holding 2 segments). Players never skip forward on their own. After a pause,
+the tile shows **Go live · -Ns**, and the viewer decides when to jump to the
+live edge. A paused tile keeps its tuner, because the player keeps refreshing
+the playlist. A pause longer than the 60 s window resumes at the oldest
+available point.
 
 ## Why HLS instead of WebSockets + MSE
 

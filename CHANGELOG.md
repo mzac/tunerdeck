@@ -9,6 +9,7 @@ First release. Extracted from the HDHomeRun plugin of [UHLD](https://github.com/
 ### Added
 - Live TV in every major browser (Chrome, Edge, Firefox, Opera, Safari; iPhone, iPad and Android) via HLS: hls.js, or native playback on iOS.
 - Up to 4 simultaneous streams in a responsive grid; tap a tile to choose its audio.
+- Pause/resume live TV with a 60-second server buffer, LIVE indicator and "Go live" button; Stop per tile and Stop all.
 - Program guide (SiliconDust cloud) with now/next, a scrollable grid and show details.
 - Channel list with search (by channel or show), favorites, now-playing progress.
 - Accounts with admin/viewer roles, first-run default login shown on the login page until changed, forced password change, login throttling.

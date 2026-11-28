@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ListVideo, Settings as SettingsIcon, Tv, X } from 'lucide-react'
+import { ListVideo, Settings as SettingsIcon, Square, Tv, X } from 'lucide-react'
 import { useAuth } from '../store/auth'
 import { useTv } from '../store/tv'
 import { useWatch } from '../store/watch'
@@ -8,7 +8,7 @@ import { Player } from '../components/Player'
 import { ChannelList } from '../components/ChannelList'
 
 export function WatchPage() {
-  const { tiles, audioKey, soundOn, quality, focus, remove, setSoundOn } = useWatch()
+  const { tiles, audioKey, soundOn, quality, focus, remove, removeAll, setSoundOn } = useWatch()
   const { device, channels, guideMap, loading, error, refreshStreams } = useTv()
   const user = useAuth((s) => s.user)
   const [sheet, setSheet] = useState(false)
@@ -52,7 +52,15 @@ export function WatchPage() {
             {error && <div className="text-xs text-danger">{error}</div>}
           </div>
         ) : (
-          <div className={`grid ${grid} gap-2 sm:gap-3 mx-auto ${fit}`}>
+          <div className={`mx-auto ${fit}`}>
+          {n > 1 && (
+            <div className="flex justify-end mb-2">
+              <button className="btn-ghost py-1 px-2.5 text-xs" onClick={removeAll} title="Stop every stream on this screen">
+                <Square className="w-3.5 h-3.5" /> Stop all
+              </button>
+            </div>
+          )}
+          <div className={`grid ${grid} gap-2 sm:gap-3`}>
             {tiles.map((t) => (
               <Player
                 key={t.key}
@@ -69,6 +77,7 @@ export function WatchPage() {
                 onClose={() => remove(t.key)}
               />
             ))}
+          </div>
           </div>
         )}
       </section>

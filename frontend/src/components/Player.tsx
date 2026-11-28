@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Hls from 'hls.js/light'
-import { AlertCircle, Loader2, Maximize, RotateCw, Volume2, VolumeX, X } from 'lucide-react'
+import { AlertCircle, Loader2, Maximize, Pause, Play, RotateCw, Volume2, VolumeX, X } from 'lucide-react'
 import { api, ApiError, GuideChannel, Quality } from '../api'
 import { currentProgram, fmtTime, isAppleMobile, progress } from '../lib/time'
 import { ChannelLogo } from './ChannelLogo'
@@ -13,6 +13,9 @@ if (typeof window !== 'undefined') {
 }
 
 type Status = 'starting' | 'playing' | 'error'
+
+/** More than this many seconds behind the live edge shows "Go live". */
+const BEHIND_THRESHOLD = 8
 
 interface Props {
   channel: string
@@ -36,6 +39,11 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
   const [attempt, setAttempt] = useState(0)
   const [controls, setControls] = useState(true)
   const hideTimer = useRef<number | undefined>(undefined)
+  const hlsRef = useRef<Hls | null>(null)
+  // Set when the *user* pauses, so nothing auto-resumes behind their back.
+  const userPaused = useRef(false)
+  const [paused, setPaused] = useState(false)
+  const [behind, setBehind] = useState(0)
 
   // ── Stream session + playback ─────────────────────────────────────────────
   useEffect(() => {
@@ -47,6 +55,9 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
 
     setStatus('starting')
     setError(null)
+    userPaused.current = false
+    setPaused(false)
+    setBehind(0)
 
     const fail = async (fallback: string) => {
       if (cancelled) return
@@ -84,10 +95,10 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
           video.src = s.playlist
           video.addEventListener('error', () => fail('Playback error'), { once: true })
         } else if (Hls.isSupported()) {
+          // Start near the live edge, but never auto-skip forward: after a
+          // pause we resume where the viewer left off (the server keeps ~60 s).
           hls = new Hls({
             liveSyncDurationCount: 2,
-            liveMaxLatencyDurationCount: 6,
-            maxLiveSyncPlaybackRate: 1.2,
             manifestLoadingTimeOut: 25_000,
             manifestLoadingMaxRetry: 2,
             levelLoadingMaxRetry: 4,
@@ -101,6 +112,7 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
           })
           hls.loadSource(s.playlist)
           hls.attachMedia(video)
+          hlsRef.current = hls
         } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
           video.src = s.playlist // desktop Safari without MSE
         } else {
@@ -119,6 +131,7 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
       cancelled = true
       video.removeEventListener('playing', onPlaying)
       hls?.destroy()
+      hlsRef.current = null
       video.removeAttribute('src')
       video.load()
       if (sid) {
@@ -134,8 +147,55 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
     const v = videoRef.current
     if (!v) return
     v.muted = !(audible && soundOn)
-    if (!v.muted && v.paused) v.play().catch(() => {})
+    if (!v.muted && v.paused && !userPaused.current) v.play().catch(() => {})
   }, [audible, soundOn])
+
+  // ── Pause / live tracking ─────────────────────────────────────────────────
+  function liveEdge(v: HTMLVideoElement): number | null {
+    const sync = hlsRef.current?.liveSyncPosition
+    if (sync != null) return sync
+    if (v.seekable.length) return v.seekable.end(v.seekable.length - 1) - 4 // native HLS
+    return null
+  }
+
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    const onPause = () => setPaused(true)
+    const onPlay = () => setPaused(false)
+    v.addEventListener('pause', onPause)
+    v.addEventListener('play', onPlay)
+    const id = window.setInterval(() => {
+      const edge = liveEdge(v)
+      setBehind(edge == null ? 0 : Math.max(0, edge - v.currentTime))
+    }, 1000)
+    return () => {
+      v.removeEventListener('pause', onPause)
+      v.removeEventListener('play', onPlay)
+      window.clearInterval(id)
+    }
+  }, [])
+
+  function togglePause() {
+    const v = videoRef.current
+    if (!v) return
+    if (v.paused) {
+      userPaused.current = false
+      v.play().catch(() => {})
+    } else {
+      userPaused.current = true
+      v.pause()
+    }
+  }
+
+  function goLive() {
+    const v = videoRef.current
+    if (!v) return
+    const edge = liveEdge(v)
+    if (edge != null) v.currentTime = edge
+    userPaused.current = false
+    v.play().catch(() => {})
+  }
 
   // Auto-hide controls 3 s after the last interaction.
   function poke() {
@@ -164,7 +224,8 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
 
   const prog = currentProgram(guide)
   const muted = !(audible && soundOn)
-  const show = controls || status !== 'playing'
+  const show = controls || status !== 'playing' || paused
+  const isBehind = paused || behind > BEHIND_THRESHOLD
 
   return (
     <div
@@ -220,7 +281,18 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
       </div>
 
       {/* Big unmute prompt — autoplay rules start everything muted */}
-      {status === 'playing' && audible && !soundOn && (
+      {/* Paused: big play button */}
+      {status === 'playing' && paused && (
+        <button
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 flex items-center justify-center rounded-full bg-black/70 text-white backdrop-blur hover:bg-black/80"
+          onClick={(e) => { e.stopPropagation(); onSelect(); togglePause() }}
+          aria-label="Resume"
+        >
+          <Play className="w-8 h-8 ml-1" />
+        </button>
+      )}
+
+      {status === 'playing' && !paused && audible && !soundOn && (
         <button
           className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center gap-2 px-4 py-2.5 rounded-full bg-black/70 text-white text-sm font-medium backdrop-blur hover:bg-black/80"
           onClick={(e) => { e.stopPropagation(); onSelect(); onUnmute() }}
@@ -231,12 +303,34 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
 
       {/* Bottom controls */}
       <div
-        className={`absolute inset-x-0 bottom-0 p-2 flex items-center justify-end gap-1 bg-gradient-to-t from-black/70 to-transparent transition-opacity duration-300 ${
+        className={`absolute inset-x-0 bottom-0 p-2 flex items-center gap-1 bg-gradient-to-t from-black/70 to-transparent transition-opacity duration-300 ${
           show ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
+        {status === 'playing' && (
+          <>
+            <CtrlButton label={paused ? 'Play' : 'Pause'} onClick={togglePause}>
+              {paused ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+            </CtrlButton>
+            {isBehind ? (
+              <button
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold"
+                onClick={(e) => { e.stopPropagation(); goLive() }}
+                title="Jump to the live picture"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-white/60" />
+                Go live{behind > BEHIND_THRESHOLD ? ` · -${Math.round(behind)}s` : ''}
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 h-7 px-2 text-white text-xs font-semibold" title="You're watching live">
+                <span className="w-1.5 h-1.5 rounded-full bg-red-500" /> LIVE
+              </span>
+            )}
+          </>
+        )}
+        <div className="flex-1" />
         {compact && audible && soundOn && (
-          <span className="mr-auto ml-1 text-[10px] uppercase tracking-wide font-semibold text-accent">Audio</span>
+          <span className="hidden sm:inline mr-1 text-[10px] uppercase tracking-wide font-semibold text-accent">Audio</span>
         )}
         <CtrlButton
           label={muted ? 'Unmute' : 'Mute'}
@@ -253,7 +347,7 @@ export function Player({ channel, channelName, guide, quality, audible, soundOn,
           {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
         </CtrlButton>
         <CtrlButton label="Fullscreen" onClick={fullscreen}><Maximize className="w-5 h-5" /></CtrlButton>
-        <CtrlButton label="Close" onClick={onClose}><X className="w-5 h-5" /></CtrlButton>
+        <CtrlButton label="Stop" onClick={onClose}><X className="w-5 h-5" /></CtrlButton>
       </div>
     </div>
   )

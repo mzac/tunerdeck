@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 
 PLAYLIST_NAME = "index.m3u8"
 SEGMENT_SECONDS = 2
+# Segments kept on disk per stream: 30 × 2 s = 60 s, so a paused viewer can
+# resume where they left off. ~15 MB per stream at medium quality.
+HLS_WINDOW_SEGMENTS = 30
 
 
 @dataclass(frozen=True)

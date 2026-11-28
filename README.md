@@ -25,6 +25,7 @@
 
 - **Live TV in the browser.** Chrome, Edge, Firefox, Opera and Safari on desktop, plus **iPhone, iPad and Android**. Nothing to install, no plugins.
 - **Up to 4 streams at once** in an automatic grid. Tap a tile to hear it.
+- **Pause live TV** and pick up where you left off (about a minute of buffer), or jump back to live.
 - **Program guide.** What's on now and next, with a scrollable grid you can tap to watch.
 - **Accounts.** Every viewer signs in. *Admins* manage the tuner and users; *viewers* just watch.
 - **Favorites, search, dark/light theme**, and "Add to Home Screen" on phones.
@@ -103,6 +104,9 @@ Open http://localhost:8080 (admin / admin).
 | Change channel | Tap another channel. It replaces the highlighted tile |
 | Watch several at once | Tap **+** next to a channel (up to 4) |
 | Choose which one you hear | Tap that tile. The highlighted tile has the sound |
+| Pause / resume | ⏸ on the tile. You resume where you paused (up to ~60 s back) |
+| Catch up to live | **Go live** (shown when you're behind; otherwise you'll see a red **LIVE**) |
+| Stop a stream | ✕ on the tile (frees the tuner). **Stop all** when several are open |
 | Fullscreen | Double-click / the ⛶ button |
 | See what's on later | **Guide** tab. Tap a show for details or to watch |
 | Save data on mobile | **Settings → Playback → Low · 360p** |
